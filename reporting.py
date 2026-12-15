@@ -2099,182 +2099,429 @@ def ingest_uploaded_files(uploaded_files):
 
 
 def apply_star_emerald_theme():
-    """Applique le thème sombre émeraude STAR Madagascar inspiré du cockpit S&OP."""
-    st.markdown("""
-    <style>
-    /* Fond principal et sidebar */
-    .stApp {
-        background: radial-gradient(ellipse at top right, rgba(16, 185, 129, 0.08), transparent 55%), #061815;
-        color: #E8F4F1;
-    }
-    [data-testid="stHeader"] {
-        background: rgba(6, 24, 21, 0.85);
-        backdrop-filter: blur(8px);
-    }
-    [data-testid="stSidebar"] {
-        background-color: #08201C;
-        border-right: 1px solid #164039;
-    }
-    [data-testid="stSidebar"] * {
-        color: #E2F1ED;
-    }
+    """Applique le thème CSS Perf_Co / STAR Madagascar (obsidienne émeraude, lime & menthe)."""
+    st.markdown(
+        """
+        <style>
+            @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
 
-    /* Bannière Hero STAR */
-    .star-hero {
-        background: linear-gradient(90deg, #07231E 0%, #0A2E27 55%, #0B352D 100%);
-        border: 1px solid #1C5449;
-        border-radius: 16px;
-        padding: 24px 32px;
-        margin-bottom: 20px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 24px;
-        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.30);
-    }
-    .star-hero-badge {
-        display: inline-block;
-        background: rgba(16, 78, 64, 0.45);
-        color: #6EE7B7;
-        border: 1px solid #267362;
-        border-radius: 999px;
-        padding: 5px 14px;
-        font-size: 10.5px;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        margin-bottom: 14px;
-        text-transform: uppercase;
-    }
-    .star-hero-title {
-        color: #FFFFFF !important;
-        font-size: 32px !important;
-        font-weight: 800 !important;
-        letter-spacing: -0.01em;
-        margin: 0 0 6px 0 !important;
-        padding: 0 !important;
-        line-height: 1.15 !important;
-    }
-    .star-hero-sub {
-        color: #9BB8B1;
-        font-size: 14px;
-        font-weight: 400;
-        margin: 0;
-    }
-    .star-hero-logo img {
-        height: 76px;
-        width: auto;
-        object-fit: contain;
-        filter: drop-shadow(0 2px 8px rgba(0,0,0,0.35));
-    }
+            :root {
+                --bg-obsidian: #051F20;
+                --bg-surface: #0B2B26;
+                --bg-elevated: #123A34;
+                --border-subtle: rgba(142, 182, 155, 0.24);
+                --border-accent: rgba(190, 242, 100, 0.50);
+                --text-light: #FFFFFF;
+                --text-soft: #E6F2EC;
+                --text-dark: #000000;
+                --text-dark-muted: #000000;
+                --accent-mint: #6EE7B7;
+                --accent-lime: #BEF264;
+                --accent-teal: #14B8A6;
+            }
 
-    /* Cartes KPI (st.metric) */
-    [data-testid="stMetric"] {
-        background: #0A2520;
-        border: 1px solid #184A41;
-        border-radius: 12px;
-        padding: 14px 18px;
-        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
-    }
-    [data-testid="stMetricLabel"] {
-        color: #8BB3AA !important;
-        font-size: 11px !important;
-        font-weight: 700 !important;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-    }
-    [data-testid="stMetricValue"] {
-        color: #FFFFFF !important;
-        font-size: 26px !important;
-        font-weight: 800 !important;
-    }
+            .stApp,
+            .stApp p,
+            .stApp div,
+            .stApp label,
+            .stMarkdown,
+            .stMarkdown p,
+            h1, h2, h3, h4, h5, h6 {
+                color: var(--text-light);
+                font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+            }
 
-    /* Onglets (st.tabs) */
-    [data-baseweb="tab-list"] {
-        gap: 8px;
-        border-bottom: 1px solid #17463D;
-    }
-    [data-baseweb="tab"] {
-        background-color: transparent !important;
-        color: #93B5AD !important;
-        border-radius: 8px 8px 0 0;
-        padding: 8px 14px;
-        font-weight: 600;
-    }
-    [data-baseweb="tab"][aria-selected="true"] {
-        color: #FFFFFF !important;
-        background-color: #0D2F29 !important;
-        border-bottom: 2px solid #E30613 !important;
-    }
+            /* Ne pas écraser la police des icônes Material de Streamlit */
+            .stApp span:not([data-testid="stIconMaterial"]):not(.material-symbols-rounded):not(.material-icons) {
+                color: var(--text-light);
+                font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+            }
 
-    /* Boutons */
-    .stButton > button, .stDownloadButton > button {
-        background-color: #0D2E28;
-        color: #E8F4F1;
-        border: 1px solid #1F5B50;
-        border-radius: 8px;
-        font-weight: 600;
-        transition: all 0.15s ease;
-    }
-    .stButton > button:hover, .stDownloadButton > button:hover {
-        background-color: #134239;
-        border-color: #2DD4BF;
-        color: #FFFFFF;
-    }
-    .stButton > button[kind="primary"] {
-        background-color: #E30613 !important;
-        border-color: #E30613 !important;
-        color: #FFFFFF !important;
-    }
-    .stButton > button[kind="primary"]:hover {
-        background-color: #C20510 !important;
-    }
+            [data-testid="stIconMaterial"],
+            .material-symbols-rounded,
+            .material-icons {
+                font-family: 'Material Symbols Rounded', 'Material Icons' !important;
+                font-feature-settings: 'liga' 1 !important;
+            }
 
-    /* Champs, Selectbox, Expander, File Uploader */
-    [data-testid="stExpander"] {
-        background-color: #09221E;
-        border: 1px solid #184940;
-        border-radius: 10px;
-    }
-    [data-testid="stFileUploaderDropzone"] {
-        background-color: #0A2520 !important;
-        border: 1px dashed #24665A !important;
-        border-radius: 10px;
-    }
-    [data-baseweb="select"] > div, [data-baseweb="input"] > div {
-        background-color: #0A2520 !important;
-        border-color: #1B4F45 !important;
-        color: #E8F4F1 !important;
-    }
+            .stApp {
+                background: radial-gradient(circle at 82% 14%, rgba(20, 184, 166, 0.15) 0%, rgba(5, 31, 32, 0.0) 42%),
+                            radial-gradient(circle at 12% 88%, rgba(190, 242, 100, 0.07) 0%, rgba(5, 31, 32, 0.0) 45%),
+                            linear-gradient(180deg, #04191A 0%, #051F20 52%, #072627 100%);
+            }
 
-    /* Titres de sections */
-    h1, h2, h3, .stSubheader {
-        color: #F0FAF7 !important;
-    }
-    hr {
-        border-color: #164039 !important;
-    }
-    </style>
-    """, unsafe_allow_html=True)
+            [data-testid="stSidebar"] {
+                background: linear-gradient(180deg, #072425 0%, #041819 100%);
+                border-right: 1px solid var(--border-subtle);
+            }
+
+            [data-testid="stSidebar"] *:not([data-testid="stIconMaterial"]):not(.material-symbols-rounded):not(.material-icons),
+            [data-testid="stSidebar"] h1,
+            [data-testid="stSidebar"] h2,
+            [data-testid="stSidebar"] h3,
+            [data-testid="stSidebar"] label,
+            [data-testid="stSidebar"] p {
+                color: var(--text-light) !important;
+            }
+
+            /* Zones claires : texte en noir (#000000) pour une lisibilité maximale */
+            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"],
+            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] small,
+            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] span,
+            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] div,
+            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] p,
+            [data-testid="stFileUploaderDropzone"],
+            [data-testid="stFileUploaderDropzone"] small,
+            [data-testid="stFileUploaderDropzone"] span,
+            [data-testid="stFileUploaderDropzone"] div,
+            [data-testid="stFileUploaderDropzone"] p,
+            [data-baseweb="popover"] *,
+            [role="listbox"] *,
+            [role="option"] *,
+            ul[data-testid="stSelectboxVirtualDropdown"] *,
+            .stDateInput input,
+            .stTimeInput input {
+                color: #000000 !important;
+            }
+
+            [data-testid="stFileUploaderDropzone"] {
+                background-color: #EAF4EE !important;
+                border: 1.5px dashed #147A68 !important;
+                border-radius: 14px !important;
+            }
+
+            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] small,
+            [data-testid="stFileUploaderDropzone"] small {
+                color: #000000 !important;
+                font-weight: 600 !important;
+                opacity: 1 !important;
+            }
+
+            /* Suppression de l'icône/texte 'upload' qui chevauchait le bouton dans la dropzone */
+            [data-testid="stFileUploaderDropzone"] [data-testid="stIconMaterial"],
+            [data-testid="stFileUploaderDropzone"] .material-symbols-rounded,
+            [data-testid="stFileUploaderDropzone"] .material-icons {
+                display: none !important;
+            }
+
+            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button,
+            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] button *,
+            [data-testid="stFileUploaderDropzone"] button,
+            [data-testid="stFileUploaderDropzone"] button * {
+                background-color: #092927 !important;
+                color: #FFFFFF !important;
+                border: 1px solid #092927 !important;
+            }
+
+            [data-baseweb="popover"],
+            [data-baseweb="popover"] > div,
+            [role="listbox"],
+            ul[data-testid="stSelectboxVirtualDropdown"] {
+                background-color: #F2F8F4 !important;
+                color: var(--text-dark) !important;
+                border-color: #9BB8AA !important;
+            }
+
+            [role="option"]:hover,
+            [role="option"][aria-selected="true"] {
+                background-color: #CFEAD9 !important;
+                color: var(--text-dark) !important;
+            }
+
+            [data-baseweb="select"] > div,
+            [data-baseweb="input"] > div,
+            .stNumberInput input,
+            .stTextInput input,
+            .stTextArea textarea {
+                background-color: #092927 !important;
+                color: var(--text-light) !important;
+                border-color: var(--border-subtle) !important;
+                border-radius: 10px !important;
+            }
+
+            [data-baseweb="select"] span,
+            [data-baseweb="select"] div,
+            [data-baseweb="tag"] span {
+                color: var(--text-light) !important;
+            }
+
+            [data-baseweb="tag"] {
+                background-color: rgba(20, 184, 166, 0.24) !important;
+                border: 1px solid rgba(110, 231, 183, 0.4) !important;
+            }
+
+            [data-testid="stMainBlockContainer"],
+            [data-testid="stAppViewBlockContainer"],
+            .main .block-container {
+                padding-top: 1.25rem !important;
+            }
+            [data-testid="stHeader"] {
+                background: transparent !important;
+                height: 2.1rem !important;
+            }
+
+            .sop-hero {
+                background: linear-gradient(125deg, rgba(11, 43, 38, 0.94) 0%, rgba(5, 31, 32, 0.90) 65%, rgba(20, 184, 166, 0.16) 100%);
+                border: 1px solid var(--border-subtle);
+                border-radius: 20px;
+                padding: 1.4rem 2rem;
+                margin-bottom: 1.25rem;
+                position: relative;
+                overflow: hidden;
+                box-shadow: 0 20px 50px rgba(0, 0, 0, 0.38);
+            }
+
+            .sop-eyebrow {
+                display: inline-flex;
+                align-items: center;
+                gap: 0.45rem;
+                font-size: 0.72rem;
+                font-weight: 700;
+                letter-spacing: 0.14em;
+                text-transform: uppercase;
+                color: var(--accent-mint) !important;
+                background: rgba(110, 231, 183, 0.12);
+                border: 1px solid rgba(110, 231, 183, 0.30);
+                padding: 0.3rem 0.75rem;
+                border-radius: 999px;
+                margin-bottom: 0.7rem;
+            }
+
+            .sop-hero-title {
+                font-family: 'Cormorant Garamond', Georgia, serif !important;
+                font-size: 2.35rem;
+                font-weight: 700;
+                line-height: 1.08;
+                color: #FFFFFF !important;
+                margin: 0 0 0.45rem 0;
+                letter-spacing: -0.01em;
+            }
+
+            .sop-hero-title em {
+                font-style: italic;
+                color: var(--accent-mint) !important;
+                font-weight: 600;
+            }
+
+            .sop-hero-sub {
+                color: var(--text-soft) !important;
+                font-size: 0.95rem;
+                line-height: 1.5;
+                margin: 0;
+                max-width: 78ch;
+            }
+
+            [data-testid="stMetric"] {
+                background: linear-gradient(160deg, rgba(13, 49, 44, 0.90) 0%, rgba(7, 30, 31, 0.94) 100%);
+                border: 1px solid var(--border-subtle);
+                border-radius: 16px;
+                padding: 0.95rem 1.1rem;
+                box-shadow: 0 10px 26px rgba(0, 0, 0, 0.26);
+            }
+
+            [data-testid="stMetricLabel"],
+            [data-testid="stMetricLabel"] * {
+                color: var(--text-soft) !important;
+                font-size: 0.78rem !important;
+                font-weight: 600 !important;
+                letter-spacing: 0.04em;
+                text-transform: uppercase;
+            }
+
+            [data-testid="stMetricValue"],
+            [data-testid="stMetricValue"] * {
+                color: #FFFFFF !important;
+                font-weight: 700 !important;
+                font-size: 1.45rem !important;
+            }
+
+            [data-testid="stMetricDelta"],
+            [data-testid="stMetricDelta"] > div,
+            [data-testid="stMetricDelta"] span,
+            [data-testid="stMetricDelta"] svg {
+                background-color: rgba(110, 231, 183, 0.16) !important;
+                color: #6EE7B7 !important;
+                fill: #6EE7B7 !important;
+            }
+
+            .stTabs [data-baseweb="tab-list"] {
+                gap: 0.5rem;
+                background-color: rgba(7, 30, 31, 0.80);
+                padding: 0.35rem;
+                border-radius: 14px;
+                border: 1px solid var(--border-subtle);
+                margin-bottom: 1rem;
+            }
+
+            .stTabs [data-baseweb="tab"],
+            .stTabs [data-baseweb="tab"] * {
+                border-radius: 10px;
+                color: var(--text-soft) !important;
+                font-weight: 600;
+            }
+
+            .stTabs [data-baseweb="tab"] {
+                padding: 0.55rem 1.1rem;
+            }
+
+            .stTabs [aria-selected="true"],
+            .stTabs [aria-selected="true"] * {
+                background: linear-gradient(135deg, rgba(190, 242, 100, 0.18), rgba(110, 231, 183, 0.16)) !important;
+                color: #FFFFFF !important;
+                border-color: var(--border-accent) !important;
+            }
+
+            [data-testid="stDataFrame"],
+            [data-testid="stTable"] {
+                border: 1.5px solid #39FF14 !important;
+                border-radius: 12px !important;
+                background-color: #082425 !important;
+            }
+
+            .stAlert,
+            .stAlert * {
+                color: var(--text-light) !important;
+                background-color: rgba(11, 43, 38, 0.85) !important;
+                border-color: var(--border-subtle) !important;
+            }
+
+            /* Boutons / badges clairs : police foncée (#051F20) */
+            button[kind="primary"],
+            button[kind="primary"] *,
+            .stDownloadButton > button,
+            .stDownloadButton > button * {
+                color: #051F20 !important;
+                font-weight: 700 !important;
+            }
+
+            button[kind="primary"],
+            .stDownloadButton > button {
+                background: linear-gradient(135deg, #BEF264 0%, #86EFAC 100%) !important;
+                border: none !important;
+                border-radius: 999px !important;
+                padding: 0.6rem 1.4rem !important;
+                box-shadow: 0 10px 24px rgba(190, 242, 100, 0.22);
+            }
+
+            button[kind="primary"]:hover,
+            .stDownloadButton > button:hover {
+                filter: brightness(1.05);
+                transform: translateY(-1px);
+            }
+
+            [data-testid="stExpander"] {
+                background-color: rgba(11, 43, 38, 0.65);
+                border: 1px solid var(--border-subtle);
+                border-radius: 12px;
+            }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+@st.cache_data(show_spinner=False)
+def _load_rounded_logo_b64(path_str: str, mtime: float):
+    raw = open(path_str, "rb").read()
+    try:
+        from PIL import Image, ImageChops, ImageDraw
+        with Image.open(io.BytesIO(raw)) as im:
+            im = im.convert("RGBA")
+            w, h = im.size
+            if w > 0 and h > 0:
+                bbox = im.getbbox()
+                if bbox:
+                    im = im.crop(bbox)
+                    w, h = im.size
+                aspect = w / max(1, h)
+                radius = max(12, int(min(w, h) * 0.16))
+                scale = 4
+                mask_full = Image.new("L", (w * scale, h * scale), 0)
+                draw = ImageDraw.Draw(mask_full)
+                draw.rounded_rectangle(
+                    [0, 0, w * scale - 1, h * scale - 1],
+                    radius=radius * scale,
+                    fill=255,
+                )
+                mask = mask_full.resize((w, h), Image.Resampling.LANCZOS)
+                alpha = ImageChops.darker(im.getchannel("A"), mask)
+                im.putalpha(alpha)
+                buf = io.BytesIO()
+                im.save(buf, format="PNG")
+                return base64.b64encode(buf.getvalue()).decode("ascii"), aspect
+    except Exception:
+        pass
+    return base64.b64encode(raw).decode("ascii"), 1.0
 
 
 def render_star_hero(ref_str):
-    """Affiche la bannière d'en-tête STAR Madagascar façon cockpit émeraude."""
-    logo_html = ""
+    """Affiche la bannière d'en-tête avec la disposition exacte du logo STAR à droite."""
     logo_path = resolve_star_logo()
     if logo_path and os.path.exists(logo_path):
-        with open(logo_path, "rb") as f:
-            b64 = base64.b64encode(f.read()).decode("ascii")
-        logo_html = f'<div class="star-hero-logo"><img src="data:image/png;base64,{b64}" alt="STAR Madagascar"/></div>'
-    st.markdown(f"""
-    <div class="star-hero">
-        <div>
-            <div class="star-hero-badge">● Outil de reporting by Perf_Co ●</div>
-            <h1 class="star-hero-title">GENERATEUR DE REPORTING</h1>
-            <p class="star-hero-sub">Revue Hebdo CODIR · COCOR DCM · Reporting Mensuel</p>
+        bg_b64, bg_aspect = _load_rounded_logo_b64(str(logo_path), os.stat(logo_path).st_mtime)
+        is_wide_banner = bg_aspect >= 2.2
+        box_top = "5%" if is_wide_banner else "10%"
+        box_height = "90%" if is_wide_banner else "80%"
+        box_width = "58%" if is_wide_banner else "50%"
+        box_right = "1.5rem" if is_wide_banner else "2.0rem"
+        st.markdown(
+            f"""
+            <style>
+                @keyframes heroImgDynamic {{
+                    0%, 100% {{
+                        transform: translate3d(0, 0px, 0) scale(1);
+                        opacity: 0.90;
+                    }}
+                    50% {{
+                        transform: translate3d(-10px, 0px, 0) scale(1.04);
+                        opacity: 1.0;
+                    }}
+                }}
+                .sop-hero {{
+                    position: relative;
+                    overflow: hidden;
+                }}
+                .sop-hero > * {{
+                    position: relative;
+                    z-index: 1;
+                }}
+                .sop-hero::after {{
+                    content: "";
+                    position: absolute;
+                    top: {box_top};
+                    right: {box_right};
+                    width: {box_width};
+                    height: {box_height};
+                    transform-origin: right center;
+                    background-image: url("data:image/png;base64,{bg_b64}");
+                    background-repeat: no-repeat;
+                    background-position: right center;
+                    background-size: contain;
+                    border-radius: 18px;
+                    overflow: hidden;
+                    pointer-events: none;
+                    z-index: 0;
+                    filter: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.45));
+                    animation: heroImgDynamic 7s ease-in-out infinite;
+                    will-change: transform, opacity;
+                }}
+            </style>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    st.markdown(
+        f"""
+        <div class="sop-hero">
+            <div class="sop-eyebrow">● Outil de reporting by Perf_Co ●</div>
+            <h1 class="sop-hero-title">GENERATEUR DE REPORTING</h1>
+            <p class="sop-hero-sub">
+                Revue Hebdo CODIR · COCOR DCM · Reporting Mensuel | Situation au {ref_str}
+            </p>
         </div>
-        {logo_html}
-    </div>
-    """, unsafe_allow_html=True)
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def main():
@@ -2283,9 +2530,6 @@ def main():
 
     # --- SIDEBAR ---
     with st.sidebar:
-        _logo_sb = resolve_star_logo()
-        if _logo_sb and os.path.exists(_logo_sb):
-            st.image(_logo_sb, width=180)
         st.title("Pilotage DCM")
         ref_date = st.date_input("Date de référence", value=pd.to_datetime("2026-11-30"),
                                  min_value=pd.to_datetime("2024-01-01"),
