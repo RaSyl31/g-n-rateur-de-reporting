@@ -8,3 +8,4 @@ statsmodels
 python-pptx
 openai
 google-genai
+openpyxl>=3.1.0
