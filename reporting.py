@@ -2178,10 +2178,41 @@ def apply_star_emerald_theme():
             [data-baseweb="popover"] *,
             [role="listbox"] *,
             [role="option"] *,
-            ul[data-testid="stSelectboxVirtualDropdown"] *,
-            .stDateInput input,
-            .stTimeInput input {
+            ul[data-testid="stSelectboxVirtualDropdown"] * {
                 color: #000000 !important;
+            }
+
+            /* Champs de saisie, date, texte, captions et labels sur fond sombre -> texte blanc */
+            .stDateInput input,
+            .stTimeInput input,
+            [data-baseweb="input"] input,
+            [data-testid="stCaptionContainer"],
+            [data-testid="stCaptionContainer"] *,
+            [data-testid="stExpander"] summary,
+            [data-testid="stExpander"] summary *,
+            [data-testid="stFileUploaderFile"],
+            [data-testid="stFileUploaderFile"] *,
+            [data-testid="stCheckbox"] label,
+            [data-testid="stCheckbox"] span,
+            [data-testid="stRadio"] label,
+            [data-testid="stRadio"] p,
+            .stApp small {
+                color: #FFFFFF !important;
+            }
+
+            /* Boutons secondaires sur fond sombre -> fond émeraude foncé + texte blanc */
+            .stButton > button:not([kind="primary"]) {
+                background-color: #0D2E28 !important;
+                color: #FFFFFF !important;
+                border: 1px solid #1F5B50 !important;
+                border-radius: 10px !important;
+            }
+            .stButton > button:not([kind="primary"]) * {
+                color: #FFFFFF !important;
+            }
+            .stButton > button:not([kind="primary"]):hover {
+                background-color: #134239 !important;
+                border-color: #6EE7B7 !important;
             }
 
             [data-testid="stFileUploaderDropzone"] {
