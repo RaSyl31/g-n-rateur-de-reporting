@@ -1,0 +1,10 @@
+streamlit
+pandas
+numpy
+plotly
+prophet
+openpyxl
+statsmodels
+python-pptx
+openai
+google-genai
