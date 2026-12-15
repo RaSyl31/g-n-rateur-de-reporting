@@ -2121,45 +2121,47 @@ def apply_star_emerald_theme():
 
     /* Bannière Hero STAR */
     .star-hero {
-        background: linear-gradient(135deg, #0A2621 0%, #0E342D 100%);
-        border: 1px solid #1C554A;
-        border-radius: 14px;
-        padding: 20px 26px;
-        margin-bottom: 18px;
+        background: linear-gradient(90deg, #07231E 0%, #0A2E27 55%, #0B352D 100%);
+        border: 1px solid #1C5449;
+        border-radius: 16px;
+        padding: 24px 32px;
+        margin-bottom: 20px;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 20px;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+        gap: 24px;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.30);
     }
     .star-hero-badge {
         display: inline-block;
-        background: #0C3B31;
-        color: #5EEAD4;
-        border: 1px solid #1E6B5A;
+        background: rgba(16, 78, 64, 0.45);
+        color: #6EE7B7;
+        border: 1px solid #267362;
         border-radius: 999px;
-        padding: 3px 12px;
-        font-size: 11px;
+        padding: 5px 14px;
+        font-size: 10.5px;
         font-weight: 700;
-        letter-spacing: 0.06em;
-        margin-bottom: 8px;
+        letter-spacing: 0.08em;
+        margin-bottom: 14px;
         text-transform: uppercase;
     }
     .star-hero-title {
-        color: #FFFFFF;
-        font-size: 26px;
-        font-weight: 800;
-        letter-spacing: 0.02em;
-        margin: 0 0 4px 0;
-        line-height: 1.2;
+        color: #FFFFFF !important;
+        font-size: 32px !important;
+        font-weight: 800 !important;
+        letter-spacing: -0.01em;
+        margin: 0 0 6px 0 !important;
+        padding: 0 !important;
+        line-height: 1.15 !important;
     }
     .star-hero-sub {
-        color: #93B5AD;
-        font-size: 13px;
+        color: #9BB8B1;
+        font-size: 14px;
+        font-weight: 400;
         margin: 0;
     }
     .star-hero-logo img {
-        height: 60px;
+        height: 76px;
         width: auto;
         object-fit: contain;
         filter: drop-shadow(0 2px 8px rgba(0,0,0,0.35));
@@ -2266,9 +2268,9 @@ def render_star_hero(ref_str):
     st.markdown(f"""
     <div class="star-hero">
         <div>
-            <div class="star-hero-badge">• DIRECTION COMMERCIALE · STAR MADAGASCAR •</div>
-            <h1 class="star-hero-title">REPORTING DCM — PILOTAGE COMMERCIAL</h1>
-            <p class="star-hero-sub">CODIR / Revue Hebdo · COCOR DCM · Reporting Mensuel | Situation au <strong>{ref_str}</strong></p>
+            <div class="star-hero-badge">● Outil de reporting by Perf_Co ●</div>
+            <h1 class="star-hero-title">GENERATEUR DE REPORTING</h1>
+            <p class="star-hero-sub">Revue Hebdo CODIR · COCOR DCM · Reporting Mensuel</p>
         </div>
         {logo_html}
     </div>
