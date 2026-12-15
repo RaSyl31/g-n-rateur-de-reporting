@@ -1,3256 +1,2126 @@
 # -*- coding: utf-8 -*-
 """
-STAR Madagascar — Outil Automatisé de Reporting DCM (Version Monofichier Autonome Streamlit)
-Contient : Configuration, Générateur de données, Moteur KPI, Graphiques, Générateurs PPTX (7/17/28 slides) et Interface Streamlit.
-Déploiement GitHub / Streamlit Cloud : il suffit de ce fichier reporting.py + requirements.txt !
+STAR Madagascar — Outil Complet & Autonome de Reporting DCM (CODIR · COCOR · Mensuel)
+Fichier unique tout-en-un pour GitHub & Streamlit Community Cloud.
+Lancement : streamlit run app.py
 """
-
-import argparse
-import datetime as dt
-import sqlite3
+import os
 import sys
-from datetime import date
-from pathlib import Path
-
+import io
+import sqlite3
+from datetime import datetime, timedelta
+import numpy as np
+import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
-import pandas as pd
 import streamlit as st
-from PIL import Image
 from pptx import Presentation
-from pptx.dml.color import RGBColor
+from pptx.util import Inches, Pt
+from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.enum.shapes import MSO_SHAPE
-from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
-from pptx.oxml import parse_xml
-from pptx.oxml.ns import qn
-from pptx.util import Inches, Pt
-
-
-# ==============================================================================
-# SECTION : config.py
-# ==============================================================================
-
-from pathlib import Path
 from pptx.dml.color import RGBColor
-from pptx.util import Inches, Pt
 
-# ==============================================================================
-# CHEMINS DU PROJET
-# ==============================================================================
-BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
-OUTPUT_DIR = BASE_DIR / "output"
-CHARTS_DIR = OUTPUT_DIR / "_charts_tmp"
 
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-CHARTS_DIR.mkdir(parents=True, exist_ok=True)
+# ============================================================================
+# SECTION : config.py
+# ============================================================================
+"""
+Configuration centrale de l'outil de reporting DCM STAR Madagascar.
+Contient la charte graphique, les référentiels métiers et les seuils KPI.
+"""
 
-# ==============================================================================
-# CHARTE GRAPHIQUE STAR MADAGASCAR
-# ==============================================================================
-HEX_COLORS = {
-    "STAR_RED": "#E30613",
-    "STAR_RED_DARK": "#B0040E",
-    "STAR_DARK": "#1A1F2B",
-    "KPI_GREEN": "#00843D",
-    "LIGHT_GREEN": "#00FF00",
-    "SOFT_GREEN_BG": "#E6F4EA",
-    "ALERT_RED": "#FF0000",
-    "SOFT_RED_BG": "#FDE8E8",
-    "WARNING_AMBER": "#D97706",
-    "SOFT_AMBER_BG": "#FEF3C7",
-    "NEUTRAL_GRAY": "#64748B",
-    "DARK_TEXT": "#1E293B",
-    "LIGHT_BG": "#F8FAFC",
-    "CARD_BG": "#F1F5F9",
-    "BORDER_GRAY": "#CBD5E1",
-    "WHITE": "#FFFFFF",
-    "BLUE_ACCENT": "#0284C7",
-    "TEAL_ACCENT": "#0D9488",
-    "PURPLE_ACCENT": "#7C3AED",
-}
+# --- Chemins ---
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, "data")
+CHARTS_DIR = os.path.join(BASE_DIR, "charts")
+OUTPUT_DIR = os.path.join(BASE_DIR, "output")
+ASSETS_DIR = os.path.join(BASE_DIR, "assets")
 
-def rgb(hex_str: str) -> RGBColor:
-    """Convertit un code hexadécimal '#RRGGBB' en RGBColor."""
-    h = hex_str.lstrip("#")
-    return RGBColor(int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+LOGO_COVER_PATH = os.path.join(ASSETS_DIR, "logo_star_cover.png")
+LOGO_SMALL_PATH = os.path.join(ASSETS_DIR, "logo_star_small.png")
 
-COLORS = {k: rgb(v) for k, v in HEX_COLORS.items()}
+# --- Dimensions Slide 16:9 Widescreen ---
+SLIDE_WIDTH_IN = 13.333
+SLIDE_HEIGHT_IN = 7.5
 
-# Typographies
-FONT_DISPLAY = "Calibri"
-FONT_BODY = "Calibri"
+# --- Charte Graphique STAR Madagascar ---
+STAR_RED = RGBColor(0xE3, 0x06, 0x13)        # #E30613 Rouge STAR principal
+STAR_DARK_RED = RGBColor(0xB8, 0x00, 0x0C)   # #B8000C Rouge foncé
+STAR_GREEN = RGBColor(0x00, 0x84, 0x3D)      # #00843D Vert STAR
+KPI_GREEN_BG = RGBColor(0x00, 0xE6, 0x00)    # #00E600 Vert vif KPI tableau
+KPI_GREEN_SOFT = RGBColor(0xDC, 0xFC, 0xE7)  # #DCFCE7 Vert pastel lisible
+KPI_RED_BG = RGBColor(0xFF, 0x00, 0x00)      # #FF0000 Rouge vif KPI tableau
+KPI_RED_SOFT = RGBColor(0xFE, 0xE2, 0xE2)    # #FEE2E2 Rouge pastel lisible
+STAR_YELLOW = RGBColor(0xFF, 0xEB, 0x3B)     # #FFEB3B Jaune alerte/focus
+STAR_BLUE = RGBColor(0x1E, 0x40, 0xAF)       # #1E40AF Bleu graphique
+STAR_LIGHT_BLUE = RGBColor(0x93, 0xC5, 0xFD) # #93C5FD Bleu clair encart D/C
+DARK_TEXT = RGBColor(0x1E, 0x29, 0x3B)       # #1E293B Texte principal
+MUTED_TEXT = RGBColor(0x64, 0x74, 0x8B)      # #64748B Texte secondaire
+LIGHT_BG = RGBColor(0xF8, 0xFA, 0xFC)        # #F8FAFC Fond carte
+BORDER_GRAY = RGBColor(0xCB, 0xD5, 0xE1)     # #CBD5E1 Bordure tableau
+WHITE = RGBColor(0xFF, 0xFF, 0xFF)
+BLACK = RGBColor(0x0F, 0x17, 0x2A)
+NAVY_HEADER = RGBColor(0x33, 0x41, 0x55)
 
-# Dimensions Slide Widescreen 16:9
-SLIDE_WIDTH = Inches(13.333)
-SLIDE_HEIGHT = Inches(7.5)
-MARGIN_LEFT = Inches(0.45)
-MARGIN_RIGHT = Inches(0.45)
-CONTENT_WIDTH = Inches(12.433)
+HEX_RED = "#E30613"
+HEX_GREEN = "#00843D"
+HEX_BLUE = "#1D4ED8"
+HEX_ORANGE = "#EA580C"
+HEX_PURPLE = "#7C3AED"
+HEX_SLATE = "#475569"
 
-# ==============================================================================
-# SEUILS DE MISE EN FORME CONDITIONNELLE
-# ==============================================================================
-THRESHOLDS = {
-    "ecart_pct_positif": 0.0,       # >= 0% -> Vert KPI
-    "ecart_pct_alerte": -0.05,      # < -5% -> Rouge alerte
-    "couverture_critique_j": 7.0,   # <= 7 jours -> Critique
-    "couverture_rupture_j": 2.0,    # <= 2 jours -> Rupture
-    "taux_dc_cible_pct": 95.0,      # >= 95% -> Vert
-    "taux_dc_alerte_pct": 88.0,     # < 88% -> Rouge
-    "dn_cible_pct": 80.0,           # >= 80% de la cible -> Vert
-}
-
-# ==============================================================================
-# MAPPING AGENCES & DRV (17 entités officielles)
-# ==============================================================================
-AGENCES_MAPPING = [
-    {"code": "01-TNJ", "nom": "Tananarive (TNJ)", "drv": "Centre", "resp": "Robert", "poids": 0.245},
-    {"code": "09-TMV", "nom": "Tamatave (TMV)", "drv": "Est", "resp": "Fidy", "poids": 0.125},
-    {"code": "12-ABE", "nom": "Antsirabe (ABE)", "drv": "Centre", "resp": "Robert", "poids": 0.085},
-    {"code": "07-MJG", "nom": "Majunga (MJG)", "drv": "Nord", "resp": "Alan/Benja", "poids": 0.075},
-    {"code": "05-FNR", "nom": "Fianarantsoa (FNR)", "drv": "Sud", "resp": "Tolotra", "poids": 0.068},
-    {"code": "03-DIE", "nom": "Diego-Suarez (DIE)", "drv": "Nord", "resp": "Alan/Benja", "poids": 0.062},
-    {"code": "04-TUL", "nom": "Tuléar (TUL)", "drv": "Sud", "resp": "Tolotra", "poids": 0.058},
-    {"code": "19-SBV", "nom": "Sambava (SBV)", "drv": "Nord", "resp": "Alan/Benja", "poids": 0.048},
-    {"code": "21-NSB", "nom": "Nosy Be (NSB)", "drv": "Nord", "resp": "Alan/Benja", "poids": 0.038},
-    {"code": "11-AND", "nom": "Andilamena / Alaotra (AND)", "drv": "Est", "resp": "Fidy", "poids": 0.035},
-    {"code": "08-MNK", "nom": "Manakara (MNK)", "drv": "Est", "resp": "Fidy", "poids": 0.032},
-    {"code": "24-FTD", "nom": "Fort-Dauphin (FTD)", "drv": "Sud", "resp": "Tolotra", "poids": 0.030},
-    {"code": "18-ABJ", "nom": "Ambanja (ABJ)", "drv": "Nord", "resp": "Alan/Benja", "poids": 0.028},
-    {"code": "23-MDV", "nom": "Morondava (MDV)", "drv": "Sud", "resp": "Tolotra", "poids": 0.025},
-    {"code": "06-IHS", "nom": "Ihosy (IHS)", "drv": "Sud", "resp": "Tolotra", "poids": 0.020},
-    {"code": "00-Export", "nom": "Export", "drv": "Export", "resp": "Export", "poids": 0.016},
-    {"code": "00-Siege", "nom": "Siège / Grands Comptes", "drv": "Siege", "resp": "Siege", "poids": 0.010},
+# --- Référentiel Géographique (Agences & DRV) ---
+AGENCES = [
+    ("01-TNJ", "Agence Tanjombato", "Est", "Fidy"),
+    ("09-TMV", "Agence Tamatave", "Est", "Fidy"),
+    ("11-AND", "Agence Andranomahery", "Centre", "Robert"),
+    ("12-ABE", "Agence Antsirabe", "Centre", "Robert"),
+    ("18-ABJ", "Agence Ambanja", "Nord", "Alan"),
+    ("03-DIE", "Agence - Usine Diego", "Nord", "Alan"),
+    ("19-SBV", "Agence Sambava", "Nord", "Alan"),
+    ("07-MJG", "Agence Majunga", "Nord", "Alan"),
+    ("21-NSB", "Agence Nosy-Be", "Nord", "Alan"),
+    ("05-FNR", "Agence Fianarantsoa", "Sud", "Tolotra"),
+    ("06-IHS", "Agence Ihosy", "Sud", "Tolotra"),
+    ("04-TUL", "Agence Tulear", "Sud", "Tolotra"),
+    ("24-FTD", "Agence Fort-Dauphin", "Sud", "Tolotra"),
+    ("23-MDV", "Agence Morondava", "Sud", "Tolotra"),
+    ("08-MNK", "Agence Manakara", "Sud", "Tolotra"),
+    ("00-Siege", "Siege", "Siege", "Siege"),
+    ("00-Export", "Export", "Export", "Export"),
 ]
 
-DRV_ORDER = ["Centre", "Nord", "Est", "Sud", "Export", "Siege"]
-
-SEGMENTS_ORDER = ["1-BIERES", "2-BG", "3-ENERGY", "4-EAUX", "5-ALCOMIX", "7-VIN"]
-
-SEGMENT_COLORS = {
-    "1-BIERES": "#E30613",
-    "2-BG": "#0284C7",
-    "3-ENERGY": "#D97706",
-    "4-EAUX": "#0D9488",
-    "5-ALCOMIX": "#7C3AED",
-    "7-VIN": "#9F1239",
+# Poids relatif par agence (somme = 1.0)
+AGENCE_WEIGHTS = {
+    "01-TNJ": 0.185,
+    "11-AND": 0.184,
+    "09-TMV": 0.120,
+    "07-MJG": 0.082,
+    "12-ABE": 0.056,
+    "18-ABJ": 0.052,
+    "03-DIE": 0.051,
+    "04-TUL": 0.042,
+    "08-MNK": 0.039,
+    "19-SBV": 0.037,
+    "21-NSB": 0.033,
+    "05-FNR": 0.031,
+    "24-FTD": 0.028,
+    "06-IHS": 0.023,
+    "23-MDV": 0.022,
+    "00-Export": 0.008,
+    "00-Siege": 0.007,
 }
 
-MOIS_FR = {
-    1: "Janvier", 2: "Février", 3: "Mars", 4: "Avril",
-    5: "Mai", 6: "Juin", 7: "Juillet", 8: "Août",
-    9: "Septembre", 10: "Octobre", 11: "Novembre", 12: "Décembre"
+# --- Référentiel Produits ---
+SEGMENTS = ["1-BIERES", "2-BG", "3-ENERGY", "4-EAUX", "5-ALCOMIX", "7-VIN"]
+
+PRODUITS = [
+    # (sku_id, sku_nom, marque, segment, sous_segment, format, type_emballage, facteur_hl_col, est_lancement, poids_seg)
+    ("THB65", "THB 65cl VER", "4-THB", "1-BIERES", "Bières", "VER", "65 Verte", 0.078, False, 0.76),
+    ("GOLD33", "Gold 33cl VER", "5-Gold", "1-BIERES", "Bières", "VER", "Verte 33", 0.0792, False, 0.11),
+    ("QUEENS33", "Queen's 33cl CAN", "1-Queen's", "1-BIERES", "Bières", "CAN", "Perdu", 0.0792, False, 0.09),
+    ("BEAUF50", "Beaufort 50cl VER", "6-Beaufort", "1-BIERES", "Bières", "VER", "Brune 50", 0.060, False, 0.025),
+    ("FRESH33", "Fresh 33cl VER", "3-Fresh", "1-BIERES", "Bières", "VER", "Verte 33", 0.0792, False, 0.015),
+    ("CAPR100", "Caprice 100cl PET", "1-Caprice", "2-BG", "Boissons Gazeuses", "PET", "Perdu", 0.090, False, 0.76),
+    ("WOCO33C", "Woco 33cl CAN", "5-World Cola", "2-BG", "Boissons Gazeuses", "CAN", "Perdu", 0.0792, True, 0.21),
+    ("TONIC33", "Tonic 33cl VER", "2-Tonic", "2-BG", "Boissons Gazeuses", "VER", "Verte 33", 0.0792, False, 0.03),
+    ("XXL30V", "XXL 30cl VER", "1-XXL", "3-ENERGY", "Energy", "VER", "Verte 33", 0.072, False, 0.42),
+    ("XXL33C", "XXL 33cl CAN", "1-XXL", "3-ENERGY", "Energy", "CAN", "Perdu", 0.0792, True, 0.25),
+    ("XXL35P", "XXL 35cl PET", "1-XXL", "3-ENERGY", "Energy", "PET", "Perdu", 0.084, False, 0.21),
+    ("FOSA50C", "FOSA 50cl CAN", "2-FOSA", "3-ENERGY", "Energy", "CAN", "Perdu", 0.120, True, 0.12),
+    ("CRIST150", "Cristalline 150cl PET", "1-Cristalline", "4-EAUX", "Eaux Plates", "PET", "Perdu", 0.090, False, 0.66),
+    ("EAUV150", "Eau Vive 150cl PET", "2-Eau vive", "4-EAUX", "Eaux Plates", "PET", "Perdu", 0.090, False, 0.325),
+    ("CRISTAL100", "Cristal 100cl PET", "3-Cristal", "4-EAUX", "Eaux Gazeuses", "PET", "Perdu", 0.090, False, 0.015),
+    ("BOOST33", "Booster 33cl CAN", "1-Booster", "5-ALCOMIX", "Alcomix", "CAN", "Perdu", 0.0792, False, 0.90),
+    ("BBA35", "BBA 35cl CAN", "2-Alcomix Divers", "5-ALCOMIX", "Alcomix", "CAN", "Perdu", 0.084, True, 0.10),
+    ("VIN75", "Vin 75cl VER", "7-VIN", "7-VIN", "Vins", "VER", "Perdu", 0.090, False, 1.00),
+]
+
+SEGMENT_WEIGHTS = {
+    "1-BIERES": 0.506,
+    "2-BG": 0.271,
+    "4-EAUX": 0.205,
+    "3-ENERGY": 0.011,
+    "5-ALCOMIX": 0.0068,
+    "7-VIN": 0.0002,
 }
 
-MOIS_COURTS_FR = {
-    1: "Jan", 2: "Fév", 3: "Mar", 4: "Avr", 5: "Mai", 6: "Jun",
-    7: "Jul", 8: "Aoû", 9: "Sep", 10: "Oct", 11: "Nov", 12: "Déc"
-}
+# Onglets de navigation du Reporting Mensuel
+MENSUEL_TABS = [
+    "OVERVIEW",
+    "RESULTATS",
+    "ACTIVITES COMMERCIALES",
+    "ANALYSE CONCURRENTIELLE",
+    "DEFIS ET OPPORTUNITES",
+    "PERSPECTIVES",
+]
 
-# ==============================================================================
+# ============================================================================
 # SECTION : data_generator.py
-# ==============================================================================
-
-import sqlite3
-from datetime import date, timedelta
-import numpy as np
-import pandas as pd
-
-
-SEED = 42
+# ============================================================================
+"""
+Générateur de jeu de données synthétique cohérent pour le reporting DCM STAR Madagascar.
+Produit les 5 tables de dimensions et 8 tables de faits en CSV + SQLite (seed=42).
+"""
 
 
-def get_madagascar_holidays(year: int) -> set:
-    """Retourne les jours fériés principaux à Madagascar pour une année donnée."""
-    fixed = {
-        date(year, 1, 1),   # Jour de l'an
-        date(year, 3, 29),  # Martyrs 1947
-        date(year, 5, 1),   # Fête du Travail
-        date(year, 6, 26),  # Fête Nationale
-        date(year, 8, 15),  # Assomption
-        date(year, 11, 1),  # Toussaint
-        date(year, 12, 25), # Noël
-    }
-    return fixed
+def ensure_dirs():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    os.makedirs(CHARTS_DIR, exist_ok=True)
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
-def build_dim_temps() -> pd.DataFrame:
-    """Construit la dimension Temps du 2024-01-01 au 2027-12-31."""
-    dates = pd.date_range("2024-01-01", "2027-12-31", freq="D")
-    holidays = set()
-    for y in [2024, 2025, 2026, 2027]:
-        holidays |= get_madagascar_holidays(y)
-
-    rows = []
-    jours_fr = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"]
-    for dt in dates:
-        d = dt.date()
-        iso = d.isocalendar()
-        dow = d.weekday()  # 0=Lundi .. 6=Dimanche
-        est_samedi = dow == 5
-        est_dimanche = dow == 6
-        est_ferie = d in holidays
-        # Jour ouvré standard commercial (inclut samedi, exclut dimanche & férié)
-        est_jour_ouvre = (not est_dimanche) and (not est_ferie)
-        rows.append({
-            "date": d.isoformat(),
-            "annee": d.year,
-            "mois": MOIS_FR[d.month],
-            "num_mois": d.month,
-            "semaine_iso": f"{iso[0]}-S{iso[1]:02d}",
-            "jour_semaine": jours_fr[dow],
-            "est_jour_ouvre": est_jour_ouvre,
-            "est_samedi": est_samedi,
-            "est_dimanche": est_dimanche,
-            "est_ferie": est_ferie,
-        })
-    return pd.DataFrame(rows)
-
-
-def build_dim_geographie() -> pd.DataFrame:
-    """Construit la dimension Géographie (17 agences & DRV)."""
-    return pd.DataFrame([
-        {
-            "code_agence": a["code"],
-            "nom_agence": a["nom"],
-            "drv_region": a["drv"],
-            "responsable_drv": a["resp"],
-        }
-        for a in AGENCES_MAPPING
-    ])
-
-
-def build_dim_produit() -> pd.DataFrame:
-    """Construit la dimension Produit (24 SKUs représentatifs STAR Madagascar)."""
-    skus = [
-        # 1-BIERES (~48% du volume)
-        ("SKU001", "THB 65cl", "THB", "1-BIERES", "Bières Blondes", "VER", "65 Verte", 0.078, False, 0.230, 560000),
-        ("SKU002", "THB 33cl CAN", "THB", "1-BIERES", "Bières Blondes", "CAN", "Perdu", 0.0792, False, 0.055, 760000),
-        ("SKU003", "THB 50cl", "THB", "1-BIERES", "Bières Blondes", "VER", "Brune 50", 0.060, False, 0.048, 590000),
-        ("SKU004", "FOSA 50cl CAN", "FOSA", "1-BIERES", "Bières Spéciales", "CAN", "Perdu", 0.120, True, 0.042, 790000),
-        ("SKU005", "Queens 33cl VER", "Queens", "1-BIERES", "Bières Spéciales", "VER", "Verte 33", 0.0792, False, 0.038, 650000),
-        ("SKU006", "Gold 50cl", "Gold", "1-BIERES", "Bières Premium", "VER", "Brune 50", 0.060, False, 0.032, 680000),
-        ("SKU007", "THB Fût 30L", "THB", "1-BIERES", "Bières Pression", "FUT", "Perdu", 0.300, False, 0.022, 540000),
-        ("SKU008", "SKOL 65cl", "SKOL", "1-BIERES", "Bières Blondes", "VER", "65 Verte", 0.078, False, 0.028, 530000),
-        # 2-BG (~24% du volume)
-        ("SKU009", "BBA 150cl PET", "BBA", "2-BG", "Boissons Gazeuses PET", "PET", "Perdu", 0.090, False, 0.075, 420000),
-        ("SKU010", "BBA 35cl PET", "BBA", "2-BG", "Boissons Gazeuses PET", "PET", "Perdu", 0.084, False, 0.052, 470000),
-        ("SKU011", "Coca-Cola 33cl VER", "Coca-Cola", "2-BG", "Boissons Gazeuses VER", "VER", "Verte 33", 0.0792, False, 0.048, 450000),
-        ("SKU012", "Sprite 150cl PET", "Sprite", "2-BG", "Boissons Gazeuses PET", "PET", "Perdu", 0.090, False, 0.035, 420000),
-        ("SKU013", "Fanta Orange 33cl CAN", "Fanta", "2-BG", "Boissons Gazeuses CAN", "CAN", "Perdu", 0.0792, False, 0.025, 510000),
-        ("SKU014", "Caprice 30cl VER", "Caprice", "2-BG", "Boissons Gazeuses VER", "VER", "Verte 33", 0.072, True, 0.018, 490000),
-        # 3-ENERGY (~6% du volume)
-        ("SKU015", "XXL 33cl CAN", "XXL", "3-ENERGY", "Energy Drinks", "CAN", "Perdu", 0.0792, False, 0.028, 920000),
-        ("SKU016", "XXL 30cl VER", "XXL", "3-ENERGY", "Energy Drinks", "VER", "Verte 33", 0.072, False, 0.018, 860000),
-        ("SKU017", "XXL 35cl PET", "XXL", "3-ENERGY", "Energy Drinks", "PET", "Perdu", 0.084, True, 0.016, 840000),
-        # 4-EAUX (~18% du volume)
-        ("SKU018", "Eau Vive 150cl PET", "Eau Vive", "4-EAUX", "Eaux Plates", "PET", "Perdu", 0.090, False, 0.110, 210000),
-        ("SKU019", "Eau Vive 50cl PET", "Eau Vive", "4-EAUX", "Eaux Plates", "PET", "Perdu", 0.060, False, 0.045, 250000),
-        ("SKU020", "Cristalline 100cl PET", "Cristalline", "4-EAUX", "Eaux Gazeuses", "PET", "Perdu", 0.060, False, 0.022, 340000),
-        # 5-ALCOMIX (~2.5% du volume)
-        ("SKU021", "Booster Cider 33cl CAN", "Booster", "5-ALCOMIX", "Alcomix", "CAN", "Perdu", 0.0792, True, 0.014, 880000),
-        ("SKU022", "THB Panaché 33cl VER", "THB", "5-ALCOMIX", "Alcomix", "VER", "Verte 33", 0.0792, False, 0.011, 720000),
-        # 7-VIN (~1.5% du volume)
-        ("SKU023", "Lazan'i Betsileo Rouge 75cl", "Lazan'i Betsileo", "7-VIN", "Vins Rouges", "VER", "65 Verte", 0.090, False, 0.009, 1150000),
-        ("SKU024", "Clos Malaza Rosé 75cl", "Clos Malaza", "7-VIN", "Vins Rosés", "VER", "65 Verte", 0.090, False, 0.004, 1250000),
-    ]
-    df = pd.DataFrame(skus, columns=[
-        "sku_id", "sku_nom", "marque", "segment", "sous_segment",
-        "format", "type_emballage", "facteur_hl_par_col", "est_lancement",
-        "_poids_base", "_prix_hl_ar"
-    ])
-    df["_poids_base"] = df["_poids_base"] / df["_poids_base"].sum()
+def build_dim_temps():
+    dates = pd.date_range("2024-01-01", "2026-12-31", freq="D")
+    feries = {"2024-01-01", "2024-03-29", "2024-05-01", "2024-06-26", "2024-12-25",
+              "2025-01-01", "2025-03-29", "2025-05-01", "2025-06-26", "2025-12-25",
+              "2026-01-01", "2026-03-29", "2026-05-01", "2026-06-26", "2026-12-25"}
+    mois_fr = {1: "Janvier", 2: "Février", 3: "Mars", 4: "Avril", 5: "Mai", 6: "Juin",
+               7: "Juillet", 8: "Août", 9: "Septembre", 10: "Octobre", 11: "Novembre", 12: "Décembre"}
+    jours_fr = {0: "Lundi", 1: "Mardi", 2: "Mercredi", 3: "Jeudi", 4: "Vendredi", 5: "Samedi", 6: "Dimanche"}
+    df = pd.DataFrame({
+        "date": dates.strftime("%Y-%m-%d"),
+        "annee": dates.year,
+        "num_mois": dates.month,
+        "mois": [mois_fr[m] for m in dates.month],
+        "semaine_iso": [f"{d.isocalendar().year}-S{d.isocalendar().week:02d}" for d in dates],
+        "jour_semaine": [jours_fr[d.weekday()] for d in dates],
+        "est_samedi": (dates.weekday == 5).astype(int),
+        "est_dimanche": (dates.weekday == 6).astype(int),
+        "est_ferie": [1 if d.strftime("%Y-%m-%d") in feries else 0 for d in dates],
+    })
+    # Règle STAR : Samedis travaillés, dimanches et fériés non travaillés
+    df["est_jour_ouvre"] = ((df["est_dimanche"] == 0) & (df["est_ferie"] == 0)).astype(int)
     return df
 
 
-def build_dim_canal_client(rng: np.random.Generator) -> pd.DataFrame:
-    """Construit la dimension Canal / Client (~120 comptes/typologies représentatifs)."""
-    configs = [
-        ("Traditionnel", "G1 Distributeur STAR", "DS", 34),
-        ("Traditionnel", "D32 CHR Distributeur", "CHR", 16),
-        ("Traditionnel", "G1 Distributeur STAR", "Epi-bar", 14),
-        ("Traditionnel", "G1 Distributeur STAR", "Epicerie", 14),
-        ("Traditionnel", "G1 Distributeur STAR", "PPN", 8),
-        ("Traditionnel", "G1 Distributeur STAR", "Gargotte", 8),
-        ("Traditionnel", "G1 Distributeur STAR", "Kiosque", 6),
-        ("Modern Trade", "S1 GMS", "GMS", 8),
-        ("Modern Trade", "D30 Resto Premium", "CHR", 5),
-        ("Modern Trade", "D13 Circuit Sélectif", "CHR", 4),
-        ("Alternatif", "D60 Station Service", "SS", 5),
-        ("Alternatif", "C3 Collectivité", "CHR", 4),
-        ("Export", "Export Direct", "DS", 4),
-    ]
-    agences_trad = [a["code"] for a in AGENCES_MAPPING if a["code"] not in ("00-Export", "00-Siege")]
+def build_dim_geographie():
     rows = []
-    cid = 1
-    for macro, circuit, typo, count in configs:
-        for i in range(count):
-            if macro == "Export":
-                ag = "00-Export"
-                nom = f"Importateur Export {i+1}"
-            elif macro == "Modern Trade" and i < 3:
-                ag = "01-TNJ"
-                nom = f"{typo} {circuit.split()[1]} #{cid:03d}"
-            else:
-                ag = agences_trad[cid % len(agences_trad)]
-                nom = f"{typo} {ag.split('-')[1]} #{cid:03d}"
-            rows.append({
-                "client_id": f"CLI{cid:04d}",
-                "nom_client_enseigne": nom,
-                "canal_macro": macro,
-                "circuit": circuit,
-                "typologie_pdv": typo,
-                "code_agence": ag,
-            })
-            cid += 1
-    return pd.DataFrame(rows)
-
-
-def build_dim_force_vente() -> pd.DataFrame:
-    """Construit la dimension Force de Vente (MV et CS par agence)."""
-    prenoms = ["Hery", "Mamy", "Tiana", "Rivo", "Lala", "Niry", "Fetra", "Sitraka", "Andry", "Tojo", "Koto", "Vola"]
-    noms = ["Rakoto", "Randria", "Rasoanaivo", "Ravelo", "Andriana", "Razafy", "Rabe", "Rajaona"]
-    rows = []
-    idx = 1
-    for a in AGENCES_MAPPING:
-        code = a["code"]
-        # 1 MV par agence (est_jpm=True pour grandes agences)
+    for code, nom, drv, resp in AGENCES:
         rows.append({
-            "matricule": f"FV{idx:03d}",
-            "nom_complet": f"{prenoms[idx % len(prenoms)]} {noms[idx % len(noms)]}",
-            "role": "MV",
-            "est_jpm": a["poids"] >= 0.055,
             "code_agence": code,
+            "nom_agence": nom,
+            "drv_region": drv,
+            "responsable_drv": resp,
+            "poids_agence": AGENCE_WEIGHTS[code],
         })
-        idx += 1
-        # 1 à 2 CS par agence
-        nb_cs = 2 if a["poids"] >= 0.06 else 1
-        for _ in range(nb_cs):
-            rows.append({
-                "matricule": f"FV{idx:03d}",
-                "nom_complet": f"{prenoms[idx % len(prenoms)]} {noms[idx % len(noms)]}",
-                "role": "CS",
-                "est_jpm": False,
-                "code_agence": code,
-            })
-            idx += 1
     return pd.DataFrame(rows)
 
 
-def generate_all_data():
-    rng = np.random.default_rng(SEED)
+def build_dim_produit():
+    cols = ["sku_id", "sku_nom", "marque", "segment", "sous_segment",
+            "format", "type_emballage", "facteur_hl_par_col", "est_lancement", "poids_segment"]
+    df = pd.DataFrame(PRODUITS, columns=cols)
+    df["est_lancement"] = df["est_lancement"].astype(int)
+    return df
 
-    dim_temps = build_dim_temps()
-    dim_geo = build_dim_geographie()
-    dim_prod_full = build_dim_produit()
-    dim_prod = dim_prod_full.drop(columns=["_poids_base", "_prix_hl_ar"])
-    dim_canal = build_dim_canal_client(rng)
-    dim_fv = build_dim_force_vente()
 
-    # ------------------------------------------------------------------
-    # 1. FACT_HISTORIQUE_MENSUEL (1993 à 2026)
-    # ------------------------------------------------------------------
-    saisonnalite = {
-        1: 0.90, 2: 0.80, 3: 0.88, 4: 0.86, 5: 0.84, 6: 0.82,
-        7: 0.85, 8: 0.92, 9: 1.00, 10: 1.10, 11: 1.15, 12: 1.38
+def build_dim_canal_client():
+    clients = [
+        ("CL_TRAD_DS", "Distributeurs STAR (G1)", "Traditionnel", "G1 Distributeur STAR", "DS", "01-TNJ"),
+        ("CL_GMS_SCORE", "GMS Jumbo Score / Carrefour", "Modern Trade", "S1 GMS", "GMS", "11-AND"),
+        ("CL_GMS_SUPERU", "GMS Super U", "Modern Trade", "S1 GMS", "GMS", "11-AND"),
+        ("CL_GMS_LP", "GMS Leader Price", "Modern Trade", "S1 GMS", "GMS", "01-TNJ"),
+        ("CL_GMS_KIBO", "KIBO", "Modern Trade", "S1 GMS", "GMS", "11-AND"),
+        ("CL_GMS_LIANTSOA", "GMS Shop Liantsoa", "Modern Trade", "S1 GMS", "GMS", "01-TNJ"),
+        ("CL_GMS_MAKI", "GMS Super Maki", "Modern Trade", "S1 GMS", "GMS", "01-TNJ"),
+        ("CL_SS_JOVENA", "Station Jovena", "Modern Trade", "D60 Station Service", "SS", "11-AND"),
+        ("CL_SS_GALANA", "Station Galana", "Modern Trade", "D60 Station Service", "SS", "09-TMV"),
+        ("CL_SS_SHELL", "Station Shell", "Modern Trade", "D60 Station Service", "SS", "11-AND"),
+        ("CL_SS_TOTAL", "Station Total", "Modern Trade", "D60 Station Service", "SS", "11-AND"),
+        ("CL_CHR_SOREDIM", "SOREDIM", "Modern Trade", "D32 CHR Distributeur", "CHR", "11-AND"),
+        ("CL_CHR_DOOKANY", "DOOKANY", "Modern Trade", "D32 CHR Distributeur", "CHR", "11-AND"),
+        ("CL_CHR_GRAPA", "GRAPA", "Modern Trade", "D32 CHR Distributeur", "CHR", "21-NSB"),
+        ("CL_EXP_CASTEL", "CASTEL LA REUNION", "Export", "Export", "DS", "00-Export"),
+        ("CL_EXP_COMORES", "MAHORAISE / COMORES", "Export", "Export", "DS", "00-Export"),
+        ("CL_ALT_NEWREST", "NEWREST / MADAGASCAR AIRLINES", "Alternatif", "C3 Collectivité", "Collectivité", "11-AND"),
+        ("CL_ALT_SELECTIF", "Circuit Sélectif (Blueberry / Pharmacies)", "Alternatif", "D13 Circuit Sélectif", "Kiosque", "11-AND"),
+    ]
+    return pd.DataFrame(clients, columns=["client_id", "nom_client_enseigne", "canal_macro", "circuit", "typologie_pdv", "code_agence"])
+
+
+def build_dim_force_vente():
+    fv = [
+        ("PATR0527", "RAFIDIARISON Patrick Novi", "MV", 1, "01-TNJ"),
+        ("HERI3146", "ANDRIANASOLO Herihanja", "MV", 1, "11-AND"),
+        ("HAJA0347", "RAKOTOMALALA Hajanantenaina", "MV", 1, "12-ABE"),
+        ("JUST3340", "RAVELOARISON Justin Jean", "MV", 0, "03-DIE"),
+        ("ANDR0317", "ANDRY Herinaivo Emmanuel", "MV", 0, "06-IHS"),
+        ("FRAN0398", "RAKOTOTIANARISON Franco", "MV", 0, "09-TMV"),
+        ("MANI1992", "RABENASOLO Manitra Tsinjo", "MV", 0, "08-MNK"),
+        ("MOSA0013", "MOSA Robert Mamy", "MV", 0, "03-DIE"),
+        ("CS_000203", "ANDRIANTSITOHA Maminirina", "CS", 0, "01-TNJ"),
+        ("CS_001554", "ANDRIAMBOLATSITOHAINA F.", "CS", 0, "11-AND"),
+        ("CS_001644", "RANDRIAMAHANDRISON Mamy", "CS", 0, "09-TMV"),
+        ("CS_001716", "RAKOTOARIMANANA Andry T.", "CS", 0, "12-ABE"),
+        ("CS_001865", "RADANIELSON Ricky", "CS", 0, "07-MJG"),
+        ("CS_001900", "RAKOTOARIMANANA Sandra", "CS", 0, "19-SBV"),
+    ]
+    return pd.DataFrame(fv, columns=["matricule", "nom_complet", "role", "est_jpm", "code_agence"])
+
+
+def build_fact_ventes_et_objectifs(dim_temps, dim_geo, dim_prod, dim_client, dim_fv):
+    rng = np.random.default_rng(42)
+    # Saisonnalité mensuelle Madagascar (pic Nov-Déc, creux Juin-Juil-Août)
+    seasonality = {
+        1: 0.074, 2: 0.062, 3: 0.078, 4: 0.081, 5: 0.079, 6: 0.072,
+        7: 0.070, 8: 0.076, 9: 0.084, 10: 0.098, 11: 0.107, 12: 0.119
     }
-    sais_norm = {m: v / np.mean(list(saisonnalite.values())) for m, v in saisonnalite.items()}
+    annual_targets = {2024: 4050000, 2025: 3780000, 2026: 4300000}
 
-    hist_rows = []
-    # Croissance tendancielle de 1.15M HL (1993) à ~4.30M HL (2026)
-    for yr in range(1993, 2027):
-        progress = (yr - 1993) / (2026 - 1993)
-        # Légère inflexion COVID en 2020-2021
-        covid_factor = 0.88 if yr == 2020 else (0.94 if yr == 2021 else 1.0)
-        annual_base = (1_150_000 + 3_150_000 * (progress ** 1.12)) * covid_factor
-        if yr == 2024:
-            annual_base = 3_950_000
-        elif yr == 2025:
-            annual_base = 4_120_000
-        elif yr == 2026:
-            annual_base = 4_300_000
-
+    # Calcul des objectifs S&OP par année, mois, agence, segment
+    obj_rows = []
+    for annee in [2024, 2025, 2026, 2027]:
+        base_yr = annual_targets.get(annee, 4560000)
         for m in range(1, 13):
-            noise = 1.0 + rng.normal(0, 0.015) if yr < 2024 else 1.0
-            vol = round(annual_base / 12.0 * sais_norm[m] * noise, 1)
-            hist_rows.append({
-                "annee": yr,
-                "mois": MOIS_FR[m],
-                "num_mois": m,
-                "volume_total_hl": vol,
-            })
-    fact_hist = pd.DataFrame(hist_rows)
-
-    # ------------------------------------------------------------------
-    # 2. FACT_OBJECTIFS_SOP (2024, 2025, 2026, 2027)
-    # ------------------------------------------------------------------
-    seg_weights = dim_prod_full.groupby("segment")["_poids_base"].sum().to_dict()
-    seg_prices = dim_prod_full.groupby("segment")["_prix_hl_ar"].mean().to_dict()
-    ag_weights = {a["code"]: a["poids"] for a in AGENCES_MAPPING}
-
-    sop_rows = []
-    annual_targets = {2024: 3_980_000, 2025: 4_150_000, 2026: 4_350_000, 2027: 4_580_000}
-    for yr, yr_target in annual_targets.items():
-        for m in range(1, 13):
-            m_target = yr_target / 12.0 * sais_norm[m]
-            for ag, ag_w in ag_weights.items():
-                for seg, seg_w in seg_weights.items():
-                    bu_r0 = m_target * ag_w * seg_w
-                    r2 = bu_r0 * rng.uniform(0.985, 1.025)
-                    sop = bu_r0 * rng.uniform(0.99, 1.03)
-                    sop_rows.append({
-                        "annee": yr,
-                        "mois": MOIS_FR[m],
-                        "num_mois": m,
-                        "code_agence": ag,
-                        "segment": seg,
-                        "budget_r0_hl": round(bu_r0, 2),
-                        "objectif_r2_hl": round(r2, 2),
-                        "demand_plan_sop_hl": round(sop, 2),
-                        "prix_moyen_cible_ar_hl": round(seg_prices[seg], 0),
+            vol_m = base_yr * seasonality[m]
+            for ag, w_ag in AGENCE_WEIGHTS.items():
+                for seg, w_seg in SEGMENT_WEIGHTS.items():
+                    bu_r0 = round(vol_m * w_ag * w_seg, 2)
+                    r2 = round(bu_r0 * rng.uniform(0.97, 1.04), 2)
+                    sop = round(r2 * rng.uniform(0.99, 1.05), 2)
+                    obj_rows.append({
+                        "annee": annee, "num_mois": m, "code_agence": ag, "segment": seg,
+                        "budget_r0_hl": bu_r0, "objectif_r2_hl": r2, "demand_plan_sop_hl": sop,
+                        "prix_moyen_cible_ar_hl": 395000 if seg == "1-BIERES" else 340000
                     })
-    fact_sop = pd.DataFrame(sop_rows)
+    fact_obj = pd.DataFrame(obj_rows)
 
-    # ------------------------------------------------------------------
-    # 3. FACT_VENTES_JOURNALIERES (2024-01-01 au 2026-11-30)
-    #    Strictement cohérente avec fact_historique_mensuel pour 2024-2026!
-    # ------------------------------------------------------------------
-    temps_sales = dim_temps[(dim_temps["annee"].isin([2024, 2025, 2026])) & (dim_temps["date"] <= "2026-11-30")].copy()
-    temps_sales = temps_sales[temps_sales["est_jour_ouvre"]].copy()
+    # Ventes journalières agrégées (date x agence x sku) pour performance et précision
+    # On associe chaque ligne à un client représentatif et un MV pour permettre le drill-down canal & MV
+    temps_ouvres = dim_temps[dim_temps["est_jour_ouvre"] == 1].copy()
+    ag_list = [a[0] for a in AGENCES]
+    ag_w = np.array([AGENCE_WEIGHTS[a] for a in ag_list])
 
-    # Pré-mapper clients & force de vente par agence
-    clients_by_ag = dim_canal.groupby("code_agence")["client_id"].apply(list).to_dict()
-    all_clients = dim_canal["client_id"].tolist()
-    fv_by_ag = dim_fv.groupby("code_agence")["matricule"].apply(list).to_dict()
+    sku_ids = dim_prod["sku_id"].tolist()
+    sku_weights = []
+    for _, r in dim_prod.iterrows():
+        sku_weights.append(SEGMENT_WEIGHTS[r["segment"]] * r["poids_segment"])
+    sku_weights = np.array(sku_weights)
+    sku_weights /= sku_weights.sum()
 
-    sku_ids = dim_prod_full["sku_id"].tolist()
-    sku_weights = dim_prod_full["_poids_base"].values
-    sku_factors = dim_prod_full.set_index("sku_id")["facteur_hl_par_col"].to_dict()
-    sku_prices = dim_prod_full.set_index("sku_id")["_prix_hl_ar"].to_dict()
+    # Pré-calcul de la matrice agence x sku
+    records = []
+    client_ids = dim_client["client_id"].tolist()
+    # 94.8% Traditionnel (DS), 5.2% Modern Trade / autres
+    client_probs = np.array([0.948] + [0.052 / (len(client_ids) - 1)] * (len(client_ids) - 1))
+    mv_list = dim_fv[dim_fv["role"] == "MV"]["matricule"].tolist()
 
-    # Facteur de réalisation mensuelle (pour avoir des écarts réalistes vs R0)
-    hist_lookup = fact_hist.set_index(["annee", "num_mois"])["volume_total_hl"].to_dict()
+    # Volume journalier par année/mois
+    jours_par_mois = temps_ouvres.groupby(["annee", "num_mois"])["date"].count().to_dict()
 
-    # On génère au grain (date_ouvrée x agence x sku_subset) pour garder une taille rapide & propre (~130k lignes)
-    sales_chunks = []
-    for (yr, m), grp in temps_sales.groupby(["annee", "num_mois"]):
-        target_month_hl = hist_lookup[(yr, m)]
-        dates_m = grp["date"].tolist()
-        n_days = len(dates_m)
-        # Bruit journalier + légère rampe fin de mois
-        day_weights = np.linspace(0.92, 1.12, n_days) * rng.uniform(0.92, 1.08, n_days)
-        day_weights /= day_weights.sum()
+    for _, t_row in temps_ouvres.iterrows():
+        yr, mo, dt = t_row["annee"], t_row["num_mois"], t_row["date"]
+        nb_j = jours_par_mois[(yr, mo)]
+        target_m = annual_targets[yr] * seasonality[mo]
+        # Bruit journalier réaliste (+/- 15%) + tendance légèrement positive en 2026 (sauf début déc -10% puis rattrapage)
+        perf_factor = 1.03 if (yr == 2026 and mo in [7, 11]) else (0.98 if yr == 2026 else 1.0)
+        vol_jour = (target_m / nb_j) * perf_factor * rng.uniform(0.86, 1.16)
 
-        # Matrice Agence x SKU pour ce mois
-        ag_codes = [a["code"] for a in AGENCES_MAPPING]
-        ag_w = np.array([a["poids"] for a in AGENCES_MAPPING])
-        ag_noise = rng.uniform(0.93, 1.07, len(ag_codes))
-        ag_w = (ag_w * ag_noise)
-        ag_w /= ag_w.sum()
+        # Répartition sur agences & SKUs (avec légère variance aléatoire)
+        w_ag_j = ag_w * rng.uniform(0.92, 1.08, size=len(ag_w))
+        w_ag_j /= w_ag_j.sum()
+        w_sku_j = sku_weights * rng.uniform(0.90, 1.10, size=len(sku_weights))
+        w_sku_j /= w_sku_j.sum()
 
-        sku_noise = rng.uniform(0.92, 1.08, len(sku_ids))
-        sk_w = sku_weights * sku_noise
-        sk_w /= sk_w.sum()
+        # Matrice externe vol_jour * w_ag_j[:, None] * w_sku_j[None, :]
+        mat = vol_jour * np.outer(w_ag_j, w_sku_j)
+        # Pour garder un volume de lignes optimal (~150k lignes), on vectorise
+        ag_idx, sku_idx = np.nonzero(mat > 0.01)
+        vols = np.round(mat[ag_idx, sku_idx], 3)
+        n = len(vols)
+        c_chosen = rng.choice(client_ids, size=n, p=client_probs)
+        mv_chosen = rng.choice(mv_list, size=n)
+        facteurs = dim_prod["facteur_hl_par_col"].values[sku_idx]
+        cols_vol = np.round(vols / facteurs, 1)
+        ca = np.round(vols * rng.uniform(375000, 415000, size=n), 0)
 
-        for d_idx, d_str in enumerate(dates_m):
-            day_hl = target_month_hl * day_weights[d_idx]
-            # Produit extérieur ag_w x sk_w pour ce jour
-            mat = np.outer(ag_w, sk_w) * day_hl
-            for i_ag, ag in enumerate(ag_codes):
-                cl_pool = clients_by_ag.get(ag, all_clients)
-                fv_pool = fv_by_ag[ag]
-                # Sélection des 12 principaux SKUs ou tous les 24 selon poids
-                for i_sk, sku in enumerate(sku_ids):
-                    vol_hl = float(mat[i_ag, i_sk])
-                    if vol_hl < 0.05:
+        df_day = pd.DataFrame({
+            "date": dt,
+            "code_agence": np.array(ag_list)[ag_idx],
+            "sku_id": np.array(sku_ids)[sku_idx],
+            "client_id": c_chosen,
+            "matricule_fv": mv_chosen,
+            "volume_hl": vols,
+            "volume_cols": cols_vol,
+            "ca_ar": ca,
+            "nb_commandes": rng.integers(1, 18, size=n),
+            "nb_references_activees": rng.integers(8, 21, size=n),
+            "type_vente": np.where(c_chosen == "CL_TRAD_DS", "Direct", "Indirect")
+        })
+        records.append(df_day)
+
+    fact_ventes = pd.concat(records, ignore_index=True)
+    return fact_ventes, fact_obj
+
+
+def build_fact_historique_mensuel():
+    rng = np.random.default_rng(42)
+    annees = list(range(1993, 2027))
+    # Courbe réaliste STAR Novembre 1993 -> 2026 (51 808 -> 461 149 hl)
+    base_nov = [
+        51808, 52400, 55159, 66581, 81977, 95445, 115200, 121160, 133392, 106948,
+        129603, 109714, 123278, 136287, 158859, 141071, 173645, 203661, 244418, 216521,
+        220100, 236958, 265761, 309371, 327727, 321500, 332514, 244335, 325483, 340153,
+        401153, 461533, 380978, 461149
+    ]
+    rows = []
+    for yr, val in zip(annees, base_nov):
+        rows.append({"annee": yr, "num_mois": 11, "volume_total_hl": val})
+        # On ajoute aussi Juillet et Décembre pour cohérence multi-mois
+        rows.append({"annee": yr, "num_mois": 7, "volume_total_hl": int(val * rng.uniform(0.56, 0.62))})
+        rows.append({"annee": yr, "num_mois": 12, "volume_total_hl": int(val * rng.uniform(1.05, 1.12))})
+    return pd.DataFrame(rows)
+
+
+def build_fact_deconsignation():
+    rng = np.random.default_rng(42)
+    rows = []
+    dates_sit = ["2026-07-25", "2026-11-24", "2026-11-30", "2026-12-09"]
+    emballages = ["Global", "Brune 50", "Verte 33", "65 Verte"]
+    periodes = ["MOIS", "CUMUL_ANNEE", "12_MOIS_GLISSANT"]
+    actions = {
+        "Global": "Suivi hebdomadaire conformité retours vs facturation",
+        "Brune 50": "Action 1=1 en national sur Brune 50",
+        "Verte 33": "Action 1=1 sur AG01 et AG11 (Verte 33)",
+        "65 Verte": "Action 1=1 sur TMV + rééchelonnement 5 DS (65 Verte)",
+    }
+    for dt in dates_sit:
+        for emb in emballages:
+            for per in periodes:
+                for code, _, _, _ in AGENCES:
+                    if code == "00-Export":
                         continue
-                    cols = vol_hl / sku_factors[sku]
-                    ca_ar = vol_hl * sku_prices[sku] * rng.uniform(0.98, 1.02)
-                    cl = cl_pool[(d_idx + i_sk) % len(cl_pool)]
-                    fv = fv_pool[(d_idx + i_sk) % len(fv_pool)]
-                    type_v = "Direct" if (ag in ("01-TNJ", "09-TMV", "00-Siege") and i_sk % 3 == 0) else "Indirect"
-                    sales_chunks.append((
-                        d_str, ag, sku, cl, fv,
-                        round(vol_hl, 3), round(cols, 1), round(ca_ar, 0),
-                        int(max(1, round(cols / 18))), int(min(12, max(1, round(vol_hl / 5)))),
-                        type_v
-                    ))
+                    base_tx = 98.5 if per == "12_MOIS_GLISSANT" else (99.0 if per == "CUMUL_ANNEE" else 104.0)
+                    if emb == "65 Verte":
+                        base_tx -= 7.0
+                    elif emb == "Verte 33":
+                        base_tx -= 4.0
+                    elif emb == "Brune 50":
+                        base_tx -= 2.5
+                    if code == "00-Siege" and per != "MOIS":
+                        tx = round(rng.uniform(8.5, 9.5), 1)
+                    else:
+                        tx = round(base_tx + rng.uniform(-12.0, 14.0), 1)
+                    ecart_btls = int((tx - 100.0) * rng.integers(8000, 35000))
+                    rows.append({
+                        "date_situation": dt,
+                        "code_agence": code,
+                        "type_emballage": emb,
+                        "periode_type": per,
+                        "taux_dc_pct": tx,
+                        "ecart_dc_btls": ecart_btls,
+                        "ecart_dc_cols": int(ecart_btls / 24),
+                        "nb_ds_impactants": int(rng.integers(0, 6)) if tx < 98 else 0,
+                        "action_1_egal_1": actions[emb],
+                    })
+    return pd.DataFrame(rows)
 
-    fact_ventes = pd.DataFrame(sales_chunks, columns=[
-        "date", "code_agence", "sku_id", "client_id", "matricule_fv",
-        "volume_hl", "volume_cols", "ca_ar", "nb_commandes", "nb_references_activees", "type_vente"
-    ])
 
-    # ------------------------------------------------------------------
-    # 4. FACT_DECONSIGNATION (Mensuelle 2024-2026)
-    # ------------------------------------------------------------------
-    decons_rows = []
-    emballages_dc = ["Global", "Brune 50", "Verte 33", "65 Verte"]
-    actions_pool = [
-        "Visite conjointe MV/DS + relance hebdo cageots",
-        "Blocage partiel crédit emballage si taux < 88%",
-        "Plan 1=1 actif sur tournées urbaines",
-        "Inventaire contradictoire parc DS fin de mois",
-        "Sensibilisation tri et retour emballages consignés",
-    ]
-    for yr in [2024, 2025, 2026]:
-        max_m = 11 if yr == 2026 else 12
-        for m in range(1, max_m + 1):
-            dt_sit = (date(yr, m, 28)).isoformat()
-            for a in AGENCES_MAPPING:
-                if a["code"] in ("00-Export", "00-Siege"):
-                    continue
-                for emb in emballages_dc:
-                    base_dc = 93.5 if emb == "Global" else (95.0 if emb == "65 Verte" else (91.5 if emb == "Verte 33" else 89.5))
-                    taux = float(np.clip(base_dc + rng.normal(0, 3.8), 78.0, 102.0))
-                    ecart_cols = int(round((taux - 95.0) * rng.uniform(120, 350)))
-                    ecart_btls = ecart_cols * (12 if emb == "65 Verte" else 24)
-                    for ptype in ["MOIS", "CUMUL_ANNEE", "12_MOIS_GLISSANT"]:
-                        adj = 0.0 if ptype == "MOIS" else (0.6 if ptype == "CUMUL_ANNEE" else 1.1)
-                        decons_rows.append({
-                            "date_situation": dt_sit,
-                            "annee": yr,
-                            "num_mois": m,
-                            "code_agence": a["code"],
-                            "type_emballage": emb,
-                            "periode_type": ptype,
-                            "taux_dc_pct": round(min(103.0, taux + adj), 2),
-                            "ecart_dc_btls": ecart_btls,
-                            "ecart_dc_cols": ecart_cols,
-                            "nb_ds_impactants": int(max(0, round((96.0 - taux) / 2.2))),
-                            "action_1_egal_1": actions_pool[hash(a["code"] + emb) % len(actions_pool)],
-                        })
-    fact_decons = pd.DataFrame(decons_rows)
-
-    # ------------------------------------------------------------------
-    # 5. FACT_STOCKS_RUPTURES (Situations hebdomadaires 2026 + fin de mois)
-    # ------------------------------------------------------------------
-    stock_dates = pd.date_range("2026-01-05", "2026-11-30", freq="W-MON").strftime("%Y-%m-%d").tolist()
-    if "2026-11-30" not in stock_dates:
-        stock_dates.append("2026-11-30")
-    top_skus = dim_prod_full["sku_id"].tolist()[:12]  # 12 SKUs principaux suivis en stock
-    stock_rows = []
-    for d_str in stock_dates:
-        stock_apy = round(rng.uniform(42000, 68000), 0)
-        stock_die = round(rng.uniform(14000, 26000), 0)
-        stock_cag = round(rng.uniform(185000, 245000), 0)
-        couv_cag = round(stock_cag / 14500.0, 1)
-        for a in AGENCES_MAPPING:
-            if a["code"] == "00-Siege":
-                continue
-            for sku in top_skus:
-                couv = float(np.clip(rng.normal(13.5, 5.5), 0.5, 32.0))
-                if a["code"] in ("24-FTD", "23-MDV", "06-IHS") and sku in ("SKU004", "SKU015", "SKU002"):
-                    couv = float(rng.uniform(0.8, 5.5))
-                statut = "Rupture" if couv <= 2.0 else ("Critique" if couv <= 7.0 else "OK")
-                stock_rest = round(couv * 45.0 * a["poids"] * 10, 1)
-                en_cours = round(rng.uniform(10, 180) if statut != "OK" else rng.uniform(0, 90), 1)
-                prev_arr = int(rng.integers(1, 6)) if en_cours > 0 else 0
-                rupt_pv = round(rng.uniform(40, 220), 1) if statut == "Rupture" else (round(rng.uniform(5, 45), 1) if statut == "Critique" else 0.0)
-                taux_rupt = round(rupt_pv / 450.0 * 100.0, 2) if rupt_pv > 0 else 0.0
-                stock_rows.append({
-                    "date": d_str,
-                    "code_agence": a["code"],
+def build_fact_stocks_ruptures():
+    rng = np.random.default_rng(42)
+    rows = []
+    skus_focus = ["FOSA50C", "XXL33C", "XXL35P", "XXL30V", "THB65", "BBA35", "QUEENS33"]
+    dates = pd.date_range("2026-11-01", "2026-12-10", freq="D").strftime("%Y-%m-%d").tolist() + ["2026-07-25"]
+    for dt in dates:
+        for code, _, _, _ in AGENCES[:15]:
+            for sku in skus_focus:
+                couv = round(rng.uniform(0.5, 22.0), 1)
+                if couv < 2.0:
+                    statut = "Rupture"
+                    stock_ag = 0
+                elif couv < 6.0:
+                    statut = "Critique"
+                    stock_ag = int(rng.integers(60, 750))
+                else:
+                    statut = "OK"
+                    stock_ag = int(rng.integers(1200, 38000))
+                rows.append({
+                    "date": dt,
+                    "code_agence": code,
                     "sku_id": sku,
-                    "stock_restant_ag": stock_rest,
-                    "en_cours": en_cours,
-                    "couverture_jours": round(couv, 1),
-                    "prevision_arrivee_jours": prev_arr,
+                    "stock_restant_ag": stock_ag,
+                    "en_cours": int(rng.choice([0, 2184, 4368, 6540], p=[0.6, 0.15, 0.15, 0.10])),
+                    "couverture_jours": couv,
+                    "prevision_arrivee_jours": int(rng.integers(2, 16)) if statut != "OK" else 0,
                     "statut_agence": statut,
-                    "rupture_pv_hl": rupt_pv,
-                    "taux_rupture_hecto_pct": taux_rupt,
-                    "stock_usine_apy": stock_apy,
-                    "stock_usine_die": stock_die,
-                    "stock_cageots": stock_cag,
-                    "couverture_cageots_j": couv_cag,
+                    "rupture_pv_hl": round(rng.uniform(15.0, 2200.0), 1) if statut == "Rupture" else 0.0,
+                    "taux_rupture_hecto_pct": round(rng.uniform(3.0, 11.5), 1) if statut == "Rupture" else 0.0,
+                    "stock_usine_apy": int(rng.integers(150, 440000)),
+                    "stock_usine_die": int(rng.integers(30, 5000)),
+                    "stock_cageots": int(rng.integers(750, 3200)),
+                    "couverture_cageots_j": int(rng.integers(1, 6)),
                 })
-    fact_stocks = pd.DataFrame(stock_rows)
+    return pd.DataFrame(rows)
 
-    # ------------------------------------------------------------------
-    # 6. FACT_CREDIT_CLIENTS (2024, 2025, 2026)
-    # ------------------------------------------------------------------
-    credit_rows = []
-    for yr in [2024, 2025, 2026]:
-        max_m = 11 if yr == 2026 else 12
-        yr_mult = 1.0 if yr == 2024 else (1.06 if yr == 2025 else 1.11)
-        for m in range(1, max_m + 1):
-            encours = round(18.5e9 * yr_mult * sais_norm[m] * rng.uniform(0.95, 1.05), 0)
-            univers = 1450
-            nb_cred = int(round(320 * yr_mult * rng.uniform(0.95, 1.05)))
-            duree = round(14.8 - (yr - 2024) * 0.6 + rng.normal(0, 0.4), 1)
-            val_moy = round(encours / nb_cred, 0)
-            poids_ca = round(26.5 - (yr - 2024) * 0.8 + rng.normal(0, 0.7), 2)
-            hl_tot_m = hist_lookup[(yr, m)]
-            poids_hl = round(poids_ca - 1.2, 2)
-            hl_cred = round(hl_tot_m * poids_hl / 100.0, 1)
-            credit_rows.append({
-                "annee": yr,
-                "num_mois": m,
-                "mois": MOIS_FR[m],
-                "encours_credit_ar": encours,
-                "nb_clients_credit": nb_cred,
-                "univers_clients": univers,
-                "duree_moy_paiement_j": duree,
-                "valeur_moy_credit_ar": val_moy,
-                "poids_ca_pct": poids_ca,
-                "hecto_a_credit": hl_cred,
-                "poids_hecto_pct": poids_hl,
-                "nb_ds_credit_ouvert": int(round(nb_cred * 0.62)),
-            })
-    fact_credit = pd.DataFrame(credit_rows)
 
-    # ------------------------------------------------------------------
-    # 7. FACT_DN_PENETRATION (Semaines 2026-S36 à 2026-S48 par SKU clé & typologie)
-    # ------------------------------------------------------------------
-    typos = [
-        ("DS", 280, 95.0), ("GMS", 65, 92.0), ("Epi-bar", 4200, 72.0),
-        ("Epicerie", 8500, 68.0), ("PPN", 5200, 58.0), ("Gargotte", 3100, 64.0),
-        ("Kiosque", 1800, 55.0), ("SS", 190, 88.0), ("CHR", 1650, 78.0),
+def build_fact_credit_clients():
+    data = [
+        {"annee": 2026, "mois": 7, "encours_credit_ar": 11809909178, "nb_clients_credit": 246, "univers_clients": 587, "duree_moy_paiement_j": 6, "valeur_moy_credit_ar": 3442119, "poids_ca_pct": 13.0, "hecto_a_credit": 34388, "poids_hecto_pct": 14.0, "nb_ds_credit_ouvert": 186},
+        {"annee": 2025, "mois": 7, "encours_credit_ar": 23911199491, "nb_clients_credit": 250, "univers_clients": 601, "duree_moy_paiement_j": 25, "valeur_moy_credit_ar": 5602437, "poids_ca_pct": 16.0, "hecto_a_credit": 46433, "poids_hecto_pct": 17.0, "nb_ds_credit_ouvert": 190},
+        {"annee": 2024, "mois": 7, "encours_credit_ar": 74098101488, "nb_clients_credit": 432, "univers_clients": 635, "duree_moy_paiement_j": 32, "valeur_moy_credit_ar": 13135632, "poids_ca_pct": 26.0, "hecto_a_credit": 85495, "poids_hecto_pct": 27.0, "nb_ds_credit_ouvert": 210},
+        {"annee": 2026, "mois": 11, "encours_credit_ar": 13450200000, "nb_clients_credit": 258, "univers_clients": 590, "duree_moy_paiement_j": 7, "valeur_moy_credit_ar": 3610000, "poids_ca_pct": 12.5, "hecto_a_credit": 38900, "poids_hecto_pct": 13.5, "nb_ds_credit_ouvert": 186},
+        {"annee": 2025, "mois": 11, "encours_credit_ar": 22100500000, "nb_clients_credit": 260, "univers_clients": 600, "duree_moy_paiement_j": 22, "valeur_moy_credit_ar": 5100000, "poids_ca_pct": 15.5, "hecto_a_credit": 44200, "poids_hecto_pct": 16.5, "nb_ds_credit_ouvert": 188},
+        {"annee": 2024, "mois": 11, "encours_credit_ar": 68500000000, "nb_clients_credit": 415, "univers_clients": 630, "duree_moy_paiement_j": 30, "valeur_moy_credit_ar": 12400000, "poids_ca_pct": 24.5, "hecto_a_credit": 81200, "poids_hecto_pct": 25.5, "nb_ds_credit_ouvert": 205},
     ]
-    dn_skus = ["SKU001", "SKU004", "SKU009", "SKU015", "SKU018", "SKU021"]
-    weeks_2026 = [f"2026-S{w:02d}" for w in range(36, 49)]
-    dn_rows = []
-    for sku in dn_skus:
+    return pd.DataFrame(data)
+
+
+def build_fact_dn_penetration():
+    rng = np.random.default_rng(42)
+    semaines = [f"2026-S{w:02d}" for w in range(36, 50)]
+    skus = ["FOSA50C", "XXL33C", "XXL30V", "XXL35P", "WOCO33C", "BBA35"]
+    typos = [("Epi-bar", 6259, 90.0), ("Epicerie", 10924, 90.0), ("PPN", 11127, 90.0),
+             ("Gargotte", 1828, 90.0), ("DS", 324, 100.0), ("GMS", 110, 100.0)]
+    rows = []
+    for sku in skus:
         for typo, univ, cible in typos:
-            cumul = int(univ * (cible / 100.0) * 0.42)
-            for w_idx, w_iso in enumerate(weeks_2026):
-                # Progression réaliste cumulative croissante
-                step_gain = int(univ * (cible / 100.0) * 0.045 * rng.uniform(0.7, 1.25))
-                cumul = min(univ, cumul + step_gain)
-                dn_reelle = round(cumul / univ * 100.0, 2)
-                actifs_sem = int(round(cumul * rng.uniform(0.38, 0.56)))
-                qa_na_cols = round(rng.uniform(4.5, 18.0) if typo not in ("DS", "GMS") else rng.uniform(45, 160), 2)
-                vol_cols = round(actifs_sem * qa_na_cols, 1)
-                vol_hl = round(vol_cols * sku_factors[sku], 2)
-                qa_na_hl = round(vol_hl / max(1, actifs_sem), 3)
-                reg_pct = round(float(np.clip(52.0 + w_idx * 1.4 + rng.normal(0, 2.0), 35.0, 92.0)), 2)
-                dn_rows.append({
-                    "semaine_iso": w_iso,
+            cumul = 0
+            for idx, sem in enumerate(semaines):
+                # Progression sigmoïde réaliste de la DN sur 14 semaines
+                step_gain = int(univ * rng.uniform(0.03, 0.11) * (1.0 - cumul / max(univ, 1)))
+                cumul = min(univ, cumul + max(1, step_gain))
+                if typo in ["DS", "GMS"]:
+                    cumul = int(univ * rng.uniform(0.88, 1.0))
+                actifs_sem = int(univ * rng.uniform(0.12, 0.28))
+                vol_cols = int(actifs_sem * rng.uniform(5.0, 18.0))
+                vol_hl = round(vol_cols * 0.08, 2)
+                rows.append({
+                    "semaine_iso": sem,
                     "sku_id": sku,
                     "typologie_pdv": typo,
                     "univers_total": univ,
                     "nb_clients_actifs_sem": actifs_sem,
                     "cumul_clients_distincts": cumul,
-                    "dn_reelle_pct": dn_reelle,
+                    "dn_reelle_pct": round(100.0 * cumul / univ, 1),
                     "cible_dn_pct": cible,
                     "volume_cols": vol_cols,
                     "volume_hl": vol_hl,
-                    "qa_na_cols": qa_na_cols,
-                    "qa_na_hecto": qa_na_hl,
-                    "taux_regularite_reachat_pct": reg_pct,
-                    "freq_achat_hebdo": round(rng.uniform(1.1, 2.6), 2),
-                    "vol_moy_commande": round(qa_na_hl * rng.uniform(0.6, 0.9), 3),
-                    "vol_hebdo_moy_client": qa_na_hl,
+                    "qa_na_cols": round(vol_cols / max(actifs_sem, 1), 2),
+                    "qa_na_hecto": round(vol_hl / max(actifs_sem, 1), 2),
+                    "taux_regularite_reachat_pct": round(rng.uniform(28.0, 74.0), 1),
+                    "freq_achat_hebdo": round(rng.uniform(0.25, 1.90), 2),
+                    "vol_moy_commande": round(rng.uniform(35.0, 360.0), 2),
+                    "vol_hebdo_moy_client": round(rng.uniform(12.0, 420.0), 2),
                 })
-    fact_dn = pd.DataFrame(dn_rows)
+    return pd.DataFrame(rows)
 
-    # ------------------------------------------------------------------
-    # 8. FACT_ACTIVITES_TERRAIN (4 sous-tables pour 2026)
-    # ------------------------------------------------------------------
-    rtm_rows = []
-    for m in range(1, 12):
-        inscrits = 195 + m * 6
-        actifs = int(round(inscrits * (0.74 + m * 0.012)))
-        rtm_rows.append({
-            "annee": 2026,
-            "num_mois": m,
-            "mois": MOIS_FR[m],
-            "nb_ds_total": 280,
-            "nb_ds_eleader_inscrits": inscrits,
-            "nb_ds_eleader_actifs": actifs,
-            "licences_deployees": 240 + m * 8,
-        })
-    fact_rtm = pd.DataFrame(rtm_rows)
 
-    trade_rows = []
-    ops = [
-        ("D30 Resto Premium", "Afterwork THB & FOSA", 24, 380, 350, "Forte adhésion CHR premium Tana & Tamatave"),
-        ("S1 GMS", "Têtes de gondole & Dégustation XXL/Caprice", 18, 620, 600, "Boost weekend sur hypermarchés"),
-        ("D60 Station Service", "Promo Combo Eau Vive + XXL", 15, 290, 310, "Légère rupture XXL 35cl PET semaine 46"),
-        ("G1 Distributeur STAR", "Caravanes & Soirées Quartier THB", 32, 950, 900, "Impact direct volume +11% sur zones ciblées"),
-    ]
-    for m in [10, 11]:
-        for circ, op, nb_a, v_hl, obj_hl, comm in ops:
-            mult = 1.0 if m == 11 else 0.92
-            trade_rows.append({
-                "annee": 2026,
-                "num_mois": m,
-                "mois": MOIS_FR[m],
-                "circuit": circ,
-                "operation": op,
-                "nb_anim": int(round(nb_a * mult)),
-                "ventes_hl": round(v_hl * mult, 1),
-                "objectif_hl": round(obj_hl * mult, 1),
-                "commentaire": comm,
-            })
-    fact_trade = pd.DataFrame(trade_rows)
+def build_fact_activites_terrain():
+    # 1. RTM & e-Leader
+    eleader = pd.DataFrame([
+        {"mois": f"2026-{m:02d}", "nb_ds_total": 323, "nb_ds_eleader_inscrits": 120 + m * 2,
+         "nb_ds_eleader_actifs": v, "licences_deployees": 13 if m == 11 else 0}
+        for m, v in enumerate([27, 48, 43, 60, 69, 67, 62, 75, 80, 87, 105, 110], start=1)
+    ])
+    # 2. Animations Trade
+    anim = pd.DataFrame([
+        {"mois": "2026-11", "circuit": "GMS", "operation": "Caprice Noël", "nb_anim": 12, "ventes_hl": 11849, "objectif_hl": 18144, "commentaire": "Lancement Caprice Noël, focus formats verre · Photobooth KIBO"},
+        {"mois": "2026-11", "circuit": "SS", "operation": "Caprice Noël", "nb_anim": 8, "ventes_hl": 7602, "objectif_hl": 12096, "commentaire": "Focus formats verre · argument consommation sur place"},
+        {"mois": "2026-11", "circuit": "CHR", "operation": "Beaufort, THB", "nb_anim": 6, "ventes_hl": 1129, "objectif_hl": 1293, "commentaire": "Ouverture OZONE VVIP Tamatave · animations extérieur AG01"},
+        {"mois": "2026-07", "circuit": "GMS", "operation": "TF THB / Beaufort", "nb_anim": 18, "ventes_hl": 9420, "objectif_hl": 9800, "commentaire": "Campagne Foot ny Fiarahana & Beaufort Lager"},
+    ])
+    # 3. Peintures Murales
+    peintures = pd.DataFrame([
+        {"mois": "2026-11", "code_agence": "01-TNJ", "pdv_realises": 2, "m2_realises": 500, "pdv_travaux_en_cours": 18, "pdv_bc_en_cours": 45},
+        {"mois": "2026-11", "code_agence": "09-TMV", "pdv_realises": 16, "m2_realises": 2530, "pdv_travaux_en_cours": 22, "pdv_bc_en_cours": 30},
+        {"mois": "2026-11", "code_agence": "11-AND", "pdv_realises": 32, "m2_realises": 3116, "pdv_travaux_en_cours": 35, "pdv_bc_en_cours": 60},
+        {"mois": "2026-11", "code_agence": "18-ABJ", "pdv_realises": 6, "m2_realises": 505, "pdv_travaux_en_cours": 14, "pdv_bc_en_cours": 42},
+        {"mois": "2026-11", "code_agence": "19-SBV", "pdv_realises": 5, "m2_realises": 733, "pdv_travaux_en_cours": 12, "pdv_bc_en_cours": 25},
+        {"mois": "2026-11", "code_agence": "21-NSB", "pdv_realises": 10, "m2_realises": 1075, "pdv_travaux_en_cours": 28, "pdv_bc_en_cours": 65},
+    ])
+    # 4. Parc Froid (RAF)
+    raf = pd.DataFrame([
+        {"mois": "2026-11", "categorie": "RAF placés", "realise": "2 RAF placés sur AG21", "prochaines_etapes": "14 RAF en bon état en attente de placement", "echeance": "Décembre"},
+        {"mois": "2026-11", "categorie": "Nouveaux RAF", "realise": "109 RAF réceptionnés", "prochaines_etapes": "Placement prioritaire en GMS ; liste en cours", "echeance": "S49"},
+        {"mois": "2026-11", "categorie": "Moteurs (200 reçus)", "realise": "10 remplacements sur Tanà", "prochaines_etapes": "60 remplacements à planifier", "echeance": "Déc. - Janv."},
+        {"mois": "2026-11", "categorie": "Diagnostic et remise en état", "realise": "51 RAF rapatriés au magasin", "prochaines_etapes": "Diagnostic et remise en état des 51 RAF", "echeance": "Décembre"},
+        {"mois": "2026-11", "categorie": "Rhabillage", "realise": "27 RAF rhabillés sur 56 prévus", "prochaines_etapes": "Rhabiller les 29 restants ; AO en cours", "echeance": "Décembre"},
+    ])
+    return eleader, anim, peintures, raf
 
-    peint_rows = []
-    for m in [10, 11]:
-        for a in AGENCES_MAPPING:
-            if a["code"] in ("00-Export", "00-Siege"):
-                continue
-            pdv_r = int(max(2, round(a["poids"] * 180 + rng.integers(-2, 4))))
-            peint_rows.append({
-                "annee": 2026,
-                "num_mois": m,
-                "mois": MOIS_FR[m],
-                "code_agence": a["code"],
-                "pdv_realises": pdv_r,
-                "m2_realises": round(pdv_r * rng.uniform(14.5, 22.0), 1),
-                "pdv_travaux_en_cours": int(rng.integers(1, 8)),
-                "pdv_bc_en_cours": int(rng.integers(2, 10)),
-            })
-    fact_peintures = pd.DataFrame(peint_rows)
 
-    raf_rows = [
-        {"annee": 2026, "num_mois": 11, "mois": "Novembre", "categorie": "RAF placés", "realise": 4850, "prochaines_etapes": "Audit géolocalisation parc actif Q1", "echeance": "2026-12-20"},
-        {"annee": 2026, "num_mois": 11, "mois": "Novembre", "categorie": "Nouveaux RAF", "realise": 142, "prochaines_etapes": "Déploiement lot 200 vitrines Sud & Est", "echeance": "2026-12-15"},
-        {"annee": 2026, "num_mois": 11, "mois": "Novembre", "categorie": "Moteurs", "realise": 68, "prochaines_etapes": "Réception stock 80 compresseurs", "echeance": "2026-12-10"},
-        {"annee": 2026, "num_mois": 11, "mois": "Novembre", "categorie": "Diagnostic/Remise en état", "realise": 215, "prochaines_etapes": "Tournée maintenance préventive Nord", "echeance": "2026-12-18"},
-        {"annee": 2026, "num_mois": 11, "mois": "Novembre", "categorie": "Rhabillage", "realise": 310, "prochaines_etapes": "Habillage FOSA & XXL sur CHR", "echeance": "2026-12-22"},
-    ]
-    fact_raf = pd.DataFrame(raf_rows)
+def generate_all():
+    ensure_dirs()
+    print("Génération des tables de dimensions...")
+    dim_temps = build_dim_temps()
+    dim_geo = build_dim_geographie()
+    dim_prod = build_dim_produit()
+    dim_client = build_dim_canal_client()
+    dim_fv = build_dim_force_vente()
 
-    # ------------------------------------------------------------------
-    # EXPORT CSV, PARQUET ET SQLITE
-    # ------------------------------------------------------------------
+    print("Génération des tables de faits (ventes journalières, S&OP, stocks, D/C, crédit, DN, terrain)...")
+    fact_ventes, fact_obj = build_fact_ventes_et_objectifs(dim_temps, dim_geo, dim_prod, dim_client, dim_fv)
+    fact_hist = build_fact_historique_mensuel()
+    fact_dc = build_fact_deconsignation()
+    fact_stocks = build_fact_stocks_ruptures()
+    fact_credit = build_fact_credit_clients()
+    fact_dn = build_fact_dn_penetration()
+    fact_eleader, fact_anim, fact_peintures, fact_raf = build_fact_activites_terrain()
+
     tables = {
         "dim_temps": dim_temps,
         "dim_geographie": dim_geo,
         "dim_produit": dim_prod,
-        "dim_canal_client": dim_canal,
+        "dim_canal_client": dim_client,
         "dim_force_vente": dim_fv,
         "fact_ventes_journalieres": fact_ventes,
-        "fact_objectifs_sop": fact_sop,
+        "fact_objectifs_sop": fact_obj,
         "fact_historique_mensuel": fact_hist,
-        "fact_deconsignation": fact_decons,
+        "fact_deconsignation": fact_dc,
         "fact_stocks_ruptures": fact_stocks,
         "fact_credit_clients": fact_credit,
         "fact_dn_penetration": fact_dn,
-        "fact_activites_rtm": fact_rtm,
-        "fact_activites_trade": fact_trade,
+        "fact_activites_eleader": fact_eleader,
+        "fact_activites_animations": fact_anim,
         "fact_activites_peintures": fact_peintures,
-        "fact_activites_raf": fact_raf,
+        "fact_activites_parc_froid": fact_raf,
     }
 
-    db_path = DATA_DIR / "star_dcm.db"
-    if db_path.exists():
-        db_path.unlink()
+    db_path = os.path.join(DATA_DIR, "dcm_warehouse.db")
     conn = sqlite3.connect(db_path)
-
     for name, df in tables.items():
-        df.to_csv(DATA_DIR / f"{name}.csv", index=False, encoding="utf-8-sig")
-        df.to_parquet(DATA_DIR / f"{name}.parquet", index=False)
+        csv_path = os.path.join(DATA_DIR, f"{name}.csv")
+        df.to_csv(csv_path, index=False, encoding="utf-8-sig")
         df.to_sql(name, conn, if_exists="replace", index=False)
-
+        print(f"  [OK] {name}: {len(df):,} lignes")
     conn.close()
-    print(f"[OK] {len(tables)} tables exportées (CSV, Parquet, SQLite) dans {DATA_DIR}")
-    print(f"     - fact_ventes_journalieres : {len(fact_ventes):,} lignes")
-    print(f"     - Total HL 2026 (Jan-Nov)  : {fact_ventes[fact_ventes['date'].str.startswith('2026')]['volume_hl'].sum():,.1f} HL")
-    return tables
+    print(f"Base SQLite et CSV générés avec succès dans {DATA_DIR}")
 
 
 
-# ==============================================================================
+# ============================================================================
 # SECTION : kpi_engine.py
-# ==============================================================================
-
-from datetime import date, datetime
-import numpy as np
-import pandas as pd
-
+# ============================================================================
+"""
+Moteur de calcul KPI (Data Science & Analytics) pour les 3 rapports DCM STAR.
+Calcule toutes les métriques à partir du Data Warehouse SQLite/CSV.
+"""
 
 
 class KPIEngine:
-    """Charge le modèle en étoile et calcule tous les indicateurs métier à une date de référence."""
+    def __init__(self, ref_date="2026-11-30"):
+        self.ref_date = pd.to_datetime(ref_date)
+        self.yr = self.ref_date.year
+        self.mo = self.ref_date.month
+        self.ref_str = self.ref_date.strftime("%Y-%m-%d")
+        self.conn = sqlite3.connect(os.path.join(DATA_DIR, "dcm_warehouse.db"))
+        self._load_tables()
 
-    def __init__(self, ref_date_str: str = "2026-11-30"):
-        self.ref_date = datetime.strptime(ref_date_str, "%Y-%m-%d").date()
-        self.annee = self.ref_date.year
-        self.num_mois = self.ref_date.month
-        self.mois_nom = MOIS_FR[self.num_mois]
-        iso = self.ref_date.isocalendar()
-        self.semaine_iso = f"{iso[0]}-S{iso[1]:02d}"
-        self.semaine_num = iso[1]
+    def _load_tables(self):
+        self.dim_temps = pd.read_sql("SELECT * FROM dim_temps", self.conn)
+        self.dim_geo = pd.read_sql("SELECT * FROM dim_geographie", self.conn)
+        self.dim_prod = pd.read_sql("SELECT * FROM dim_produit", self.conn)
+        self.dim_client = pd.read_sql("SELECT * FROM dim_canal_client", self.conn)
+        self.dim_fv = pd.read_sql("SELECT * FROM dim_force_vente", self.conn)
+        self.ventes = pd.read_sql("SELECT * FROM fact_ventes_journalieres", self.conn)
+        self.obj = pd.read_sql("SELECT * FROM fact_objectifs_sop", self.conn)
+        self.hist = pd.read_sql("SELECT * FROM fact_historique_mensuel", self.conn)
+        self.dc = pd.read_sql("SELECT * FROM fact_deconsignation", self.conn)
+        self.stocks = pd.read_sql("SELECT * FROM fact_stocks_ruptures", self.conn)
+        self.credit = pd.read_sql("SELECT * FROM fact_credit_clients", self.conn)
+        self.dn = pd.read_sql("SELECT * FROM fact_dn_penetration", self.conn)
+        self.eleader = pd.read_sql("SELECT * FROM fact_activites_eleader", self.conn)
+        self.anim = pd.read_sql("SELECT * FROM fact_activites_animations", self.conn)
+        self.peintures = pd.read_sql("SELECT * FROM fact_activites_peintures", self.conn)
+        self.raf = pd.read_sql("SELECT * FROM fact_activites_parc_froid", self.conn)
+        self.conn.close()
 
-        # Chargement des tables depuis /data (Parquet pour rapidité)
-        self.dim_temps = pd.read_parquet(DATA_DIR / "dim_temps.parquet")
-        self.dim_geo = pd.read_parquet(DATA_DIR / "dim_geographie.parquet")
-        self.dim_prod = pd.read_parquet(DATA_DIR / "dim_produit.parquet")
-        self.dim_canal = pd.read_parquet(DATA_DIR / "dim_canal_client.parquet")
-        self.dim_fv = pd.read_parquet(DATA_DIR / "dim_force_vente.parquet")
+        # Enrichissement ventes
+        self.ventes = self.ventes.merge(self.dim_temps[["date", "annee", "num_mois", "semaine_iso", "est_jour_ouvre"]], on="date", how="left")
+        self.ventes = self.ventes.merge(self.dim_prod[["sku_id", "sku_nom", "marque", "segment", "sous_segment", "format"]], on="sku_id", how="left")
+        self.ventes = self.ventes.merge(self.dim_geo[["code_agence", "nom_agence", "drv_region", "responsable_drv"]], on="code_agence", how="left")
+        self.ventes = self.ventes.merge(self.dim_client[["client_id", "nom_client_enseigne", "canal_macro", "circuit", "typologie_pdv"]], on="client_id", how="left")
 
-        self.fact_ventes = pd.read_parquet(DATA_DIR / "fact_ventes_journalieres.parquet")
-        self.fact_sop = pd.read_parquet(DATA_DIR / "fact_objectifs_sop.parquet")
-        self.fact_hist = pd.read_parquet(DATA_DIR / "fact_historique_mensuel.parquet")
-        self.fact_decons = pd.read_parquet(DATA_DIR / "fact_deconsignation.parquet")
-        self.fact_stocks = pd.read_parquet(DATA_DIR / "fact_stocks_ruptures.parquet")
-        self.fact_credit = pd.read_parquet(DATA_DIR / "fact_credit_clients.parquet")
-        self.fact_dn = pd.read_parquet(DATA_DIR / "fact_dn_penetration.parquet")
-        self.fact_rtm = pd.read_parquet(DATA_DIR / "fact_activites_rtm.parquet")
-        self.fact_trade = pd.read_parquet(DATA_DIR / "fact_activites_trade.parquet")
-        self.fact_peintures = pd.read_parquet(DATA_DIR / "fact_activites_peintures.parquet")
-        self.fact_raf = pd.read_parquet(DATA_DIR / "fact_activites_raf.parquet")
+    def _safe_pct(self, num, den):
+        return np.where(den > 0, (num - den) / den, 0.0)
 
-        # Enrichissement de fact_ventes avec les dimensions
-        self.ventes_enr = (
-            self.fact_ventes
-            .merge(self.dim_temps[["date", "annee", "num_mois", "mois", "semaine_iso"]], on="date", how="left")
-            .merge(self.dim_geo, on="code_agence", how="left")
-            .merge(self.dim_prod, on="sku_id", how="left")
-            .merge(self.dim_canal[["client_id", "canal_macro", "circuit", "typologie_pdv"]], on="client_id", how="left")
-        )
+    def get_working_days_info(self, yr=None, mo=None, up_to_day=None):
+        yr = yr or self.yr
+        mo = mo or self.mo
+        sub = self.dim_temps[(self.dim_temps["annee"] == yr) & (self.dim_temps["num_mois"] == mo)]
+        total_ouvres = int(sub["est_jour_ouvre"].sum())
+        if up_to_day is None:
+            up_to_day = self.ref_str
+        trav = int(sub[(sub["date"] <= up_to_day) & (sub["est_jour_ouvre"] == 1)]["est_jour_ouvre"].sum())
+        trav = max(trav, 1)
+        reste = max(total_ouvres - trav, 0)
+        return trav, total_ouvres, reste
 
-        # Calcul des jours ouvrés du mois de référence
-        self.jours_info = self._compute_working_days()
+    # =========================================================================
+    # 1. KPIs CODIR / REVUE HEBDO
+    # =========================================================================
+    def get_codir_kpis(self):
+        trav, total_j, reste_j = self.get_working_days_info()
+        extrap_coef = total_j / trav
 
-    def _compute_working_days(self) -> dict:
-        """Calcule les jours ouvrés du mois, travaillés à date, et restants."""
-        ref_str = self.ref_date.isoformat()
-        t_mois = self.dim_temps[
-            (self.dim_temps["annee"] == self.annee) & (self.dim_temps["num_mois"] == self.num_mois)
-        ]
-        jo_mois = int(t_mois["est_jour_ouvre"].sum())
-        jo_trav = int(t_mois[(t_mois["date"] <= ref_str) & (t_mois["est_jour_ouvre"])].shape[0])
-        jo_rest = max(0, jo_mois - jo_trav)
-        return {
-            "jours_ouvres_mois": jo_mois,
-            "jours_travailles": jo_trav,
-            "jours_restants": jo_rest,
-            "avancement_temps_pct": round(jo_trav / max(1, jo_mois) * 100.0, 1),
-        }
+        # Filtre mois courant jusqu'à ref_date vs A-1 même mois complet vs A-2
+        v_m = self.ventes[(self.ventes["annee"] == self.yr) & (self.ventes["num_mois"] == self.mo) & (self.ventes["date"] <= self.ref_str)]
+        v_a1 = self.ventes[(self.ventes["annee"] == self.yr - 1) & (self.ventes["num_mois"] == self.mo)]
+        v_a2 = self.ventes[(self.ventes["annee"] == self.yr - 2) & (self.ventes["num_mois"] == self.mo)]
+        o_m = self.obj[(self.obj["annee"] == self.yr) & (self.obj["num_mois"] == self.mo)]
 
-    # ==========================================================================
-    # HELPERS DE CALCUL METIER
-    # ==========================================================================
-    @staticmethod
-    def safe_pct(num: float, den: float) -> float:
-        if den == 0 or pd.isna(den):
-            return 0.0
-        return (num - den) / den * 100.0
+        real_total = v_m["volume_hl"].sum()
+        ca_total = v_m["ca_ar"].sum()
+        prix_moy = ca_total / real_total if real_total > 0 else 395000
+        a1_total = v_a1["volume_hl"].sum()
+        a2_total = v_a2["volume_hl"].sum()
+        bu_total = o_m["budget_r0_hl"].sum()
 
-    def extrapolate(self, val_realise: float) -> float:
-        jt = self.jours_info["jours_travailles"]
-        jm = self.jours_info["jours_ouvres_mois"]
-        if jt <= 0:
-            return val_realise
-        return val_realise / jt * jm
+        extrap_total = real_total * extrap_coef
+        pdr_jour = bu_total / total_j if total_j > 0 else 0
+        real_jour = real_total / trav
+        pct_pdr_j = (real_jour - pdr_jour) / pdr_jour if pdr_jour > 0 else 0
 
-    # ==========================================================================
-    # VENTES GLOBALES & COMPTE À REBOURS
-    # ==========================================================================
-    def get_global_kpis(self) -> dict:
-        """KPIs globaux Mois, YTD, et Semaine ISO courante."""
-        ref_str = self.ref_date.isoformat()
-        v = self.ventes_enr[self.ventes_enr["date"] <= ref_str]
+        # Tableau Segment
+        seg_m = v_m.groupby("segment")["volume_hl"].sum()
+        seg_a1 = v_a1.groupby("segment")["volume_hl"].sum()
+        seg_a2 = v_a2.groupby("segment")["volume_hl"].sum()
+        seg_bu = o_m.groupby("segment")["budget_r0_hl"].sum()
+        df_seg = pd.DataFrame({"Réalisation": seg_m, "A-1": seg_a1, "A-2": seg_a2, "BU R0": seg_bu}).fillna(0)
+        df_seg["poids"] = df_seg["Réalisation"] / real_total
+        df_seg["vs BU R0"] = (df_seg["Réalisation"] * extrap_coef - df_seg["BU R0"]) / df_seg["BU R0"].replace(0, np.nan)
+        df_seg["vs A-1"] = (df_seg["Réalisation"] * extrap_coef - df_seg["A-1"]) / df_seg["A-1"].replace(0, np.nan)
+        df_seg["vs A-2"] = (df_seg["Réalisation"] * extrap_coef - df_seg["A-2"]) / df_seg["A-2"].replace(0, np.nan)
 
-        # Mois N, N-1, N-2
-        v_m = v[(v["annee"] == self.annee) & (v["num_mois"] == self.num_mois)]
-        v_m1 = v[(v["annee"] == self.annee - 1) & (v["num_mois"] == self.num_mois)]
-        v_m2 = v[(v["annee"] == self.annee - 2) & (v["num_mois"] == self.num_mois)]
+        # Tableau Agence
+        ag_m = v_m.groupby("code_agence")["volume_hl"].sum()
+        ag_a1 = v_a1.groupby("code_agence")["volume_hl"].sum()
+        ag_a2 = v_a2.groupby("code_agence")["volume_hl"].sum()
+        ag_bu = o_m.groupby("code_agence")["budget_r0_hl"].sum()
+        df_ag = pd.DataFrame({"Réal M": ag_m, "A-1": ag_a1, "A-2": ag_a2, "BU R0": ag_bu}).fillna(0)
+        df_ag["Extrap PDR"] = df_ag["Réal M"] * extrap_coef
+        df_ag["vs A-1"] = (df_ag["Extrap PDR"] - df_ag["A-1"]) / df_ag["A-1"].replace(0, np.nan)
+        df_ag["vs A-2"] = (df_ag["Extrap PDR"] - df_ag["A-2"]) / df_ag["A-2"].replace(0, np.nan)
+        df_ag["% BU"] = (df_ag["Extrap PDR"] - df_ag["BU R0"]) / df_ag["BU R0"].replace(0, np.nan)
 
-        # YTD N, N-1, N-2 (jusqu'à num_mois inclus)
-        v_ytd = v[(v["annee"] == self.annee) & (v["num_mois"] <= self.num_mois)]
-        v_ytd1 = v[(v["annee"] == self.annee - 1) & (v["num_mois"] <= self.num_mois)]
-        v_ytd2 = v[(v["annee"] == self.annee - 2) & (v["num_mois"] <= self.num_mois)]
+        # Tableau DRV
+        df_drv = df_ag.reset_index().merge(self.dim_geo[["code_agence", "drv_region", "responsable_drv"]], on="code_agence")
+        df_drv["DRV"] = np.where(df_drv["drv_region"].isin(["Export", "Siege"]), df_drv["drv_region"],
+                                 df_drv["responsable_drv"] + " (" + df_drv["drv_region"] + ")")
+        drv_grp = df_drv.groupby("DRV")[["Réal M", "A-1", "A-2", "BU R0", "Extrap PDR"]].sum()
+        drv_grp["vs A-1"] = (drv_grp["Extrap PDR"] - drv_grp["A-1"]) / drv_grp["A-1"].replace(0, np.nan)
+        drv_grp["vs A-2"] = (drv_grp["Extrap PDR"] - drv_grp["A-2"]) / drv_grp["A-2"].replace(0, np.nan)
+        drv_grp["% BU"] = (drv_grp["Extrap PDR"] - drv_grp["BU R0"]) / drv_grp["BU R0"].replace(0, np.nan)
 
-        # Semaine courante & semaine S-1
-        v_sem = v[v["semaine_iso"] == self.semaine_iso]
-        prev_sem_iso = f"{self.annee}-S{max(1, self.semaine_num - 1):02d}"
-        v_sem_prev = v[v["semaine_iso"] == prev_sem_iso]
+        # Emballages D/C
+        dc_dt = self.dc[self.dc["date_situation"] <= self.ref_str]["date_situation"].max()
+        dc_sub = self.dc[(self.dc["date_situation"] == dc_dt) & (self.dc["type_emballage"] == "Global")]
+        dc_summary = dc_sub.groupby("periode_type").agg({"taux_dc_pct": "mean", "ecart_dc_btls": "sum"}).to_dict("index")
 
-        # Objectifs R0 / R2 / SOP
-        sop_m = self.fact_sop[(self.fact_sop["annee"] == self.annee) & (self.fact_sop["num_mois"] == self.num_mois)]
-        sop_ytd = self.fact_sop[(self.fact_sop["annee"] == self.annee) & (self.fact_sop["num_mois"] <= self.num_mois)]
+        # Ruptures
+        st_dt = self.stocks[self.stocks["date"] <= self.ref_str]["date"].max()
+        st_rup = self.stocks[(self.stocks["date"] == st_dt) & (self.stocks["statut_agence"] == "Rupture")]
+        rup_ag = st_rup.groupby("code_agence").agg({"rupture_pv_hl": "sum", "taux_rupture_hecto_pct": "mean"}).reset_index().head(6)
+        rup_sku = st_rup.groupby("sku_id").agg({"taux_rupture_hecto_pct": "mean"}).reset_index().head(5)
 
-        hl_m = float(v_m["volume_hl"].sum())
-        hl_m1 = float(v_m1["volume_hl"].sum())
-        hl_m2 = float(v_m2["volume_hl"].sum())
-        ca_m = float(v_m["ca_ar"].sum())
-        ca_m1 = float(v_m1["ca_ar"].sum())
-
-        r0_m = float(sop_m["budget_r0_hl"].sum())
-        r2_m = float(sop_m["objectif_r2_hl"].sum())
-        extrap_m = self.extrapolate(hl_m)
-
-        hl_ytd = float(v_ytd["volume_hl"].sum())
-        hl_ytd1 = float(v_ytd1["volume_hl"].sum())
-        hl_ytd2 = float(v_ytd2["volume_hl"].sum())
-        ca_ytd = float(v_ytd["ca_ar"].sum())
-        r0_ytd = float(sop_ytd["budget_r0_hl"].sum())
-
-        hl_sem = float(v_sem["volume_hl"].sum())
-        hl_sem_prev = float(v_sem_prev["volume_hl"].sum())
-
-        jt = max(1, self.jours_info["jours_travailles"])
-        jr = self.jours_info["jours_restants"]
-        cadence_act = hl_m / jt
-        reste_a_faire = max(0.0, r0_m - hl_m)
-        cadence_req = reste_a_faire / jr if jr > 0 else 0.0
+        # Crédit
+        cred_sub = self.credit[self.credit["mois"] == (7 if self.mo <= 8 else 11)].sort_values("annee", ascending=False)
 
         return {
-            "hl_mois": hl_m,
-            "hl_mois_a1": hl_m1,
-            "hl_mois_a2": hl_m2,
-            "ca_mois_milliard": ca_m / 1e9,
-            "ca_mois_a1_milliard": ca_m1 / 1e9,
-            "r0_mois": r0_m,
-            "r2_mois": r2_m,
-            "extrap_mois": extrap_m,
-            "vs_a1_mois_pct": self.safe_pct(hl_m, hl_m1),
-            "vs_a2_mois_pct": self.safe_pct(hl_m, hl_m2),
-            "vs_r0_mois_pct": self.safe_pct(hl_m, r0_m),
-            "extrap_vs_r0_pct": self.safe_pct(extrap_m, r0_m),
-            "hl_ytd": hl_ytd,
-            "hl_ytd_a1": hl_ytd1,
-            "hl_ytd_a2": hl_ytd2,
-            "ca_ytd_milliard": ca_ytd / 1e9,
-            "r0_ytd": r0_ytd,
-            "vs_a1_ytd_pct": self.safe_pct(hl_ytd, hl_ytd1),
-            "vs_a2_ytd_pct": self.safe_pct(hl_ytd, hl_ytd2),
-            "vs_r0_ytd_pct": self.safe_pct(hl_ytd, r0_ytd),
-            "hl_semaine": hl_sem,
-            "hl_semaine_prev": hl_sem_prev,
-            "vs_sem_prev_pct": self.safe_pct(hl_sem, hl_sem_prev),
-            "cadence_actuelle_hl_j": cadence_act,
-            "cadence_requise_hl_j": cadence_req,
-            "reste_a_faire_hl": reste_a_faire,
+            "header": {
+                "real_total": real_total, "bu_total": bu_total, "extrap_total": extrap_total,
+                "vs_a1": (extrap_total - a1_total) / a1_total if a1_total else 0,
+                "vs_a2": (extrap_total - a2_total) / a2_total if a2_total else 0,
+                "vs_bu": (extrap_total - bu_total) / bu_total if bu_total else 0,
+                "prix_moy": prix_moy, "trav": trav, "total_j": total_j, "reste_j": reste_j,
+                "real_jour": real_jour, "pdr_jour": pdr_jour, "pct_pdr_j": pct_pdr_j,
+            },
+            "df_seg": df_seg.fillna(0),
+            "df_ag": df_ag.fillna(0),
+            "df_drv": drv_grp.fillna(0),
+            "dc_summary": dc_summary,
+            "rup_ag": rup_ag,
+            "rup_sku": rup_sku,
+            "credit": cred_sub,
         }
 
-    def get_breakdown(self, group_col: str, period: str = "MOIS") -> pd.DataFrame:
-        """
-        Agrégation multi-dimensionnelle (segment, marque, format, type_emballage,
-        code_agence, drv_region, canal_macro, circuit, typologie_pdv, type_vente).
-        Garantit que la somme des lignes = Total MADA.
-        """
-        ref_str = self.ref_date.isoformat()
-        v = self.ventes_enr[self.ventes_enr["date"] <= ref_str]
-        if period == "MOIS":
-            cond_n = (v["annee"] == self.annee) & (v["num_mois"] == self.num_mois)
-            cond_1 = (v["annee"] == self.annee - 1) & (v["num_mois"] == self.num_mois)
-            cond_2 = (v["annee"] == self.annee - 2) & (v["num_mois"] == self.num_mois)
-            sop_f = self.fact_sop[(self.fact_sop["annee"] == self.annee) & (self.fact_sop["num_mois"] == self.num_mois)]
-        else:  # YTD
-            cond_n = (v["annee"] == self.annee) & (v["num_mois"] <= self.num_mois)
-            cond_1 = (v["annee"] == self.annee - 1) & (v["num_mois"] <= self.num_mois)
-            cond_2 = (v["annee"] == self.annee - 2) & (v["num_mois"] <= self.num_mois)
-            sop_f = self.fact_sop[(self.fact_sop["annee"] == self.annee) & (self.fact_sop["num_mois"] <= self.num_mois)]
+    # =========================================================================
+    # 2. KPIs COCOR
+    # =========================================================================
+    def get_cocor_kpis(self):
+        # S&OP 12 mois glissants (ex: Déc 2026 -> Nov 2027)
+        sop_26 = self.obj[self.obj["annee"] == 2026].groupby(["num_mois", "segment"])["demand_plan_sop_hl"].sum().unstack(0)
+        sop_27 = self.obj[self.obj["annee"] == 2027].groupby(["num_mois", "segment"])["demand_plan_sop_hl"].sum().unstack(0)
+        real_ytd = self.ventes[(self.ventes["annee"] == self.yr) & (self.ventes["date"] <= self.ref_str)].groupby("segment")["volume_hl"].sum()
 
-        g_n = v[cond_n].groupby(group_col, as_index=False).agg(hl_n=("volume_hl", "sum"), ca_n=("ca_ar", "sum"))
-        g_1 = v[cond_1].groupby(group_col, as_index=False).agg(hl_a1=("volume_hl", "sum"))
-        g_2 = v[cond_2].groupby(group_col, as_index=False).agg(hl_a2=("volume_hl", "sum"))
+        # Compte à rebours Volume Annuel
+        obj_annuel = self.obj[self.obj["annee"] == self.yr]["objectif_r2_hl"].sum()
+        cumul_real = self.ventes[(self.ventes["annee"] == self.yr) & (self.ventes["date"] <= self.ref_str)]["volume_hl"].sum()
+        reste_annuel = max(obj_annuel - cumul_real, 0)
+        trav, total_j, reste_j = self.get_working_days_info()
+        v_m = self.ventes[(self.ventes["annee"] == self.yr) & (self.ventes["num_mois"] == self.mo) & (self.ventes["date"] <= self.ref_str)]
+        real_mois = v_m["volume_hl"].sum()
+        obj_mois = self.obj[(self.obj["annee"] == self.yr) & (self.obj["num_mois"] == self.mo)]["objectif_r2_hl"].sum()
+        reste_mois = max(obj_mois - real_mois, 0)
+        cadence_mois_req = reste_mois / max(reste_j, 1)
+        moy_mois = real_mois / max(trav, 1)
+        atterrissage = cumul_real + moy_mois * total_j - real_mois
 
-        df = g_n.merge(g_1, on=group_col, how="outer").merge(g_2, on=group_col, how="outer").fillna(0.0)
+        # Mix / Segment
+        mix_real = self.ventes[(self.ventes["annee"] == self.yr) & (self.ventes["date"] <= self.ref_str)].groupby("segment")["volume_hl"].sum()
+        mix_obj = self.obj[self.obj["annee"] == self.yr].groupby("segment")["objectif_r2_hl"].sum()
+        mix_m_real = v_m.groupby("segment")["volume_hl"].sum()
+        mix_m_obj = self.obj[(self.obj["annee"] == self.yr) & (self.obj["num_mois"] == self.mo)].groupby("segment")["objectif_r2_hl"].sum()
+        df_mix = pd.DataFrame({
+            "Réalisé Cumul": mix_real,
+            "Obj Annuel R2": mix_obj,
+            "Réalisé Mois": mix_m_real,
+            "Cible Mois R2": mix_m_obj,
+        }).fillna(0)
+        df_mix["Mix Réel %"] = df_mix["Réalisé Cumul"] / df_mix["Réalisé Cumul"].sum()
+        df_mix["Mix Obj R2 %"] = df_mix["Obj Annuel R2"] / df_mix["Obj Annuel R2"].sum()
+        df_mix["Écart Mix (pts)"] = (df_mix["Mix Réel %"] - df_mix["Mix Obj R2 %"]) * 100
+        df_mix["Reste Annuel"] = np.maximum(df_mix["Obj Annuel R2"] - df_mix["Réalisé Cumul"], 0)
+        df_mix["Reste Mois"] = np.maximum(df_mix["Cible Mois R2"] - df_mix["Réalisé Mois"], 0)
+        df_mix["Cadence (HL/j)"] = df_mix["Reste Mois"] / max(reste_j, 1)
 
-        # Ajout Budget R0 si la dimension est dans fact_sop
-        if group_col in ("segment", "code_agence"):
-            sop_g = sop_f.groupby(group_col, as_index=False).agg(r0_hl=("budget_r0_hl", "sum"), r2_hl=("objectif_r2_hl", "sum"))
-            df = df.merge(sop_g, on=group_col, how="left").fillna(0.0)
-        elif group_col == "drv_region":
-            sop_g = sop_f.merge(self.dim_geo[["code_agence", "drv_region"]], on="code_agence") \
-                         .groupby("drv_region", as_index=False).agg(r0_hl=("budget_r0_hl", "sum"), r2_hl=("objectif_r2_hl", "sum"))
-            df = df.merge(sop_g, on=group_col, how="left").fillna(0.0)
-        else:
-            df["r0_hl"] = 0.0
-            df["r2_hl"] = 0.0
+        # Energy Pénétration (dernière semaine disponible)
+        last_sem = self.dn["semaine_iso"].max()
+        dn_energy = self.dn[(self.dn["semaine_iso"] == last_sem) & (self.dn["sku_id"].isin(["FOSA50C", "XXL33C", "XXL30V", "XXL35P"]))]
+        dn_energy = dn_energy.merge(self.dim_prod[["sku_id", "marque", "format"]], on="sku_id")
 
-        tot_n = df["hl_n"].sum()
-        tot_1 = df["hl_a1"].sum()
-        df["poids_n_pct"] = np.where(tot_n > 0, df["hl_n"] / tot_n * 100.0, 0.0)
-        df["poids_a1_pct"] = np.where(tot_1 > 0, df["hl_a1"] / tot_1 * 100.0, 0.0)
-        df["ecart_mix_pts"] = df["poids_n_pct"] - df["poids_a1_pct"]
-        df["vs_a1_pct"] = np.where(df["hl_a1"] > 0, (df["hl_n"] - df["hl_a1"]) / df["hl_a1"] * 100.0, 0.0)
-        df["vs_a2_pct"] = np.where(df["hl_a2"] > 0, (df["hl_n"] - df["hl_a2"]) / df["hl_a2"] * 100.0, 0.0)
-        df["vs_r0_pct"] = np.where(df["r0_hl"] > 0, (df["hl_n"] - df["r0_hl"]) / df["r0_hl"] * 100.0, 0.0)
+        # Stock Energy
+        st_dt = self.stocks["date"].max()
+        st_en = self.stocks[(self.stocks["date"] == st_dt) & (self.stocks["sku_id"].isin(["FOSA50C", "XXL33C", "XXL35P", "XXL30V"]))]
 
-        if group_col == "segment":
-            df["_ord"] = df["segment"].apply(lambda x: SEGMENTS_ORDER.index(x) if x in SEGMENTS_ORDER else 99)
-            df = df.sort_values("_ord").drop(columns=["_ord"])
-        elif group_col == "drv_region":
-            df["_ord"] = df["drv_region"].apply(lambda x: DRV_ORDER.index(x) if x in DRV_ORDER else 99)
-            df = df.sort_values("_ord").drop(columns=["_ord"])
-        else:
-            df = df.sort_values("hl_n", ascending=False)
-        return df.reset_index(drop=True)
-
-    # ==========================================================================
-    # DONNEES SPECIFIQUES AUX SLIDES
-    # ==========================================================================
-    def get_daily_sales_series(self) -> pd.DataFrame:
-        """Série journalière du mois en cours pour graphique tendance & extrapolation."""
-        ref_str = self.ref_date.isoformat()
-        v = self.ventes_enr[
-            (self.ventes_enr["annee"] == self.annee)
-            & (self.ventes_enr["num_mois"] == self.num_mois)
-            & (self.ventes_enr["date"] <= ref_str)
-        ]
-        daily = v.groupby("date", as_index=False).agg(hl=("volume_hl", "sum")).sort_values("date")
-        daily["cumul_hl"] = daily["hl"].cumsum()
-        daily["jour"] = pd.to_datetime(daily["date"]).dt.strftime("%d/%m")
-        return daily
-
-    def get_sop_12m_rolling(self) -> pd.DataFrame:
-        """Prévisions S&OP 12 mois glissants (à partir du mois suivant jusqu'à M+12)."""
-        sop_m = self.fact_sop.groupby(["annee", "num_mois", "mois"], as_index=False).agg(
-            r0_hl=("budget_r0_hl", "sum"),
-            r2_hl=("objectif_r2_hl", "sum"),
-            sop_hl=("demand_plan_sop_hl", "sum"),
-        )
-        # Fenêtre 12 mois glissants à partir de Déc 2026 .. Nov 2027
-        sop_m["ym"] = sop_m["annee"] * 100 + sop_m["num_mois"]
-        start_ym = self.annee * 100 + self.num_mois + 1
-        if self.num_mois == 12:
-            start_ym = (self.annee + 1) * 100 + 1
-        end_ym = (self.annee + 1) * 100 + self.num_mois
-        df = sop_m[(sop_m["ym"] >= start_ym) & (sop_m["ym"] <= end_ym)].sort_values("ym").copy()
-        df["label"] = df["mois"].str[:3] + " " + df["annee"].astype(str).str[-2:]
-        return df.reset_index(drop=True)
-
-    def get_historique_annuel(self) -> pd.DataFrame:
-        """Historique long terme 1993-2026 (en millions d'HL)."""
-        df = self.fact_hist.groupby("annee", as_index=False).agg(volume_hl=("volume_total_hl", "sum"))
-        df["volume_m_hl"] = df["volume_hl"] / 1e6
-        return df.sort_values("annee").reset_index(drop=True)
-
-    def get_stocks_summary(self) -> dict:
-        """Situation la plus récente des stocks, ruptures, usines et cageots."""
-        latest_date = self.fact_stocks["date"].max()
-        s_now = self.fact_stocks[self.fact_stocks["date"] == latest_date].merge(
-            self.dim_prod[["sku_id", "sku_nom", "segment"]], on="sku_id", how="left"
-        ).merge(self.dim_geo[["code_agence", "nom_agence", "drv_region"]], on="code_agence", how="left")
-
-        crit_rupt = s_now[s_now["statut_agence"].isin(["Critique", "Rupture"])].sort_values("couverture_jours")
-        trend = self.fact_stocks.groupby("date", as_index=False).agg(
-            stock_apy=("stock_usine_apy", "mean"),
-            stock_die=("stock_usine_die", "mean"),
-            stock_cageots=("stock_cageots", "mean"),
-            couv_cageots_j=("couverture_cageots_j", "mean"),
-            taux_rupt_moy=("taux_rupture_hecto_pct", "mean"),
-        ).sort_values("date")
+        # Déconsignation multi-dates
+        dc_all = self.dc[self.dc["periode_type"] == "12_MOIS_GLISSANT"]
 
         return {
-            "date": latest_date,
-            "nb_lignes_ok": int((s_now["statut_agence"] == "OK").sum()),
-            "nb_lignes_critique": int((s_now["statut_agence"] == "Critique").sum()),
-            "nb_lignes_rupture": int((s_now["statut_agence"] == "Rupture").sum()),
-            "rupture_pv_total_hl": float(s_now["rupture_pv_hl"].sum()),
-            "taux_rupture_moy_pct": float(s_now["taux_rupture_hecto_pct"].mean()),
-            "stock_apy": float(s_now["stock_usine_apy"].iloc[0]),
-            "stock_die": float(s_now["stock_usine_die"].iloc[0]),
-            "stock_cageots": float(s_now["stock_cageots"].iloc[0]),
-            "couv_cageots_j": float(s_now["couverture_cageots_j"].iloc[0]),
-            "alertes_df": crit_rupt,
-            "trend_df": trend.tail(12),
+            "sop_26": sop_26, "sop_27": sop_27, "real_ytd": real_ytd,
+            "countdown": {
+                "obj_annuel": obj_annuel, "cumul_real": cumul_real, "reste_annuel": reste_annuel,
+                "pct_annuel": cumul_real / obj_annuel if obj_annuel else 0,
+                "obj_mois": obj_mois, "real_mois": real_mois, "reste_mois": reste_mois,
+                "pct_mois": real_mois / obj_mois if obj_mois else 0,
+                "trav": trav, "total_j": total_j, "reste_j": reste_j,
+                "moy_mois": moy_mois, "cadence_mois_req": cadence_mois_req,
+                "atterrissage": atterrissage,
+            },
+            "df_mix": df_mix,
+            "dn_energy": dn_energy,
+            "dn_all": self.dn,
+            "st_en": st_en,
+            "dc_all": dc_all,
         }
 
-    def get_deconsignation_summary(self) -> dict:
-        """Synthèse déconsignation Mois, Cumul Année et 12 Mois Glissants."""
-        dc = self.fact_decons[(self.fact_decons["annee"] == self.annee) & (self.fact_decons["num_mois"] == self.num_mois)].copy()
-        dc_summary = dc.groupby(["type_emballage", "periode_type"], as_index=False).agg(
-            taux_dc_pct=("taux_dc_pct", "mean"),
-            ecart_dc_cols=("ecart_dc_cols", "sum"),
-            ecart_dc_btls=("ecart_dc_btls", "sum"),
-            nb_ds_impactants=("nb_ds_impactants", "sum"),
-        )
-        # Tendance 12 mois glissants Global
-        dc_global = self.fact_decons[
-            (self.fact_decons["type_emballage"] == "Global") & (self.fact_decons["periode_type"] == "12_MOIS_GLISSANT")
-        ].groupby(["annee", "num_mois"], as_index=False).agg(taux_dc_pct=("taux_dc_pct", "mean"))
-        dc_global["ym"] = dc_global["annee"] * 100 + dc_global["num_mois"]
-        dc_global = dc_global.sort_values("ym").tail(12).reset_index(drop=True)
+    # =========================================================================
+    # 3. KPIs REPORTING MENSUEL
+    # =========================================================================
+    def get_mensuel_kpis(self):
+        v_m = self.ventes[(self.ventes["annee"] == self.yr) & (self.ventes["num_mois"] == self.mo)]
+        v_a1 = self.ventes[(self.ventes["annee"] == self.yr - 1) & (self.ventes["num_mois"] == self.mo)]
+        v_a2 = self.ventes[(self.ventes["annee"] == self.yr - 2) & (self.ventes["num_mois"] == self.mo)]
+        o_m = self.obj[(self.obj["annee"] == self.yr) & (self.obj["num_mois"] == self.mo)]
 
-        # Détail agences pour plan 1=1
-        dc_ag = dc[(dc["type_emballage"] == "Global") & (dc["periode_type"] == "12_MOIS_GLISSANT")].merge(
-            self.dim_geo[["code_agence", "nom_agence", "drv_region"]], on="code_agence", how="left"
-        ).sort_values("taux_dc_pct")
+        v_ytd = self.ventes[(self.ventes["annee"] == self.yr) & (self.ventes["num_mois"] <= self.mo)]
+        v_ytd_a1 = self.ventes[(self.ventes["annee"] == self.yr - 1) & (self.ventes["num_mois"] <= self.mo)]
+        v_ytd_a2 = self.ventes[(self.ventes["annee"] == self.yr - 2) & (self.ventes["num_mois"] <= self.mo)]
+        o_ytd = self.obj[(self.obj["annee"] == self.yr) & (self.obj["num_mois"] <= self.mo)]
+
+        # Segment Mois & Cumul
+        def build_comp(grp_col):
+            df = pd.DataFrame({
+                "Réel": v_m.groupby(grp_col)["volume_hl"].sum(),
+                "A-1": v_a1.groupby(grp_col)["volume_hl"].sum(),
+                "A-2": v_a2.groupby(grp_col)["volume_hl"].sum(),
+                "Budget": o_m.groupby(grp_col)["budget_r0_hl"].sum() if grp_col in o_m.columns else 0,
+            }).fillna(0)
+            df["Ecart A-1"] = df["Réel"] - df["A-1"]
+            df["% A-1"] = df["Ecart A-1"] / df["A-1"].replace(0, np.nan)
+            df["Ecart Bud"] = df["Réel"] - df["Budget"]
+            df["% Bud"] = df["Ecart Bud"] / df["Budget"].replace(0, np.nan)
+            df["Ecart A-2"] = df["Réel"] - df["A-2"]
+            df["% A-2"] = df["Ecart A-2"] / df["A-2"].replace(0, np.nan)
+            return df.fillna(0)
+
+        seg_mois = build_comp("segment")
+        seg_ytd = pd.DataFrame({
+            "Réel": v_ytd.groupby("segment")["volume_hl"].sum(),
+            "A-1": v_ytd_a1.groupby("segment")["volume_hl"].sum(),
+            "Budget": o_ytd.groupby("segment")["budget_r0_hl"].sum(),
+        }).fillna(0)
+        seg_ytd["% A-1"] = (seg_ytd["Réel"] - seg_ytd["A-1"]) / seg_ytd["A-1"].replace(0, np.nan)
+        seg_ytd["% Bud"] = (seg_ytd["Réel"] - seg_ytd["Budget"]) / seg_ytd["Budget"].replace(0, np.nan)
+
+        marque_mois = pd.DataFrame({
+            "Réel": v_m.groupby(["segment", "marque"])["volume_hl"].sum(),
+            "A-1": v_a1.groupby(["segment", "marque"])["volume_hl"].sum(),
+            "A-2": v_a2.groupby(["segment", "marque"])["volume_hl"].sum(),
+        }).fillna(0)
+        marque_mois["Ecart A-1"] = marque_mois["Réel"] - marque_mois["A-1"]
+        marque_mois["% A-1"] = marque_mois["Ecart A-1"] / marque_mois["A-1"].replace(0, np.nan)
+
+        ag_mois = build_comp("code_agence")
+
+        # Canaux & Enseignes (GMS, SS, CHR, Export, Alternatif)
+        canal_m = pd.DataFrame({
+            "HL N": v_m.groupby(["canal_macro", "circuit", "nom_client_enseigne"])["volume_hl"].sum(),
+            "HL N-1": v_a1.groupby(["canal_macro", "circuit", "nom_client_enseigne"])["volume_hl"].sum(),
+            "HL N-2": v_a2.groupby(["canal_macro", "circuit", "nom_client_enseigne"])["volume_hl"].sum(),
+            "Cols N": v_m.groupby(["canal_macro", "circuit", "nom_client_enseigne"])["volume_cols"].sum(),
+        }).fillna(0)
+        canal_m["Evol N-1"] = (canal_m["HL N"] - canal_m["HL N-1"]) / canal_m["HL N-1"].replace(0, np.nan)
+        canal_m["Evol N-2"] = (canal_m["HL N"] - canal_m["HL N-2"]) / canal_m["HL N-2"].replace(0, np.nan)
+
+        # MV Performance
+        mv_perf = v_m.groupby(["matricule_fv", "segment"])["volume_hl"].sum().unstack(fill_value=0)
+        mv_a1 = v_a1.groupby(["matricule_fv", "segment"])["volume_hl"].sum().unstack(fill_value=0)
+        mv_ecart = (mv_perf - mv_a1).merge(self.dim_fv[["matricule", "nom_complet", "est_jpm", "code_agence"]],
+                                           left_index=True, right_on="matricule")
+
+        # Ventes journalières du mois
+        v_daily = v_m.groupby("date")["volume_hl"].sum().reset_index().sort_values("date")
+
+        # Stock cageots journalier du mois
+        st_cage = self.stocks[self.stocks["date"].str.startswith(f"{self.yr}-{self.mo:02d}")].groupby("date").agg({
+            "stock_cageots": "mean", "couverture_cageots_j": "mean"
+        }).reset_index()
+
+        # Historique 1993-2026
+        hist_m = self.hist[self.hist["num_mois"] == self.mo].sort_values("annee")
 
         return {
-            "summary_df": dc_summary,
-            "trend_12m": dc_global,
-            "agences_1_egal_1": dc_ag,
+            "hist_m": hist_m,
+            "seg_mois": seg_mois,
+            "seg_ytd": seg_ytd.fillna(0),
+            "marque_mois": marque_mois.fillna(0),
+            "ag_mois": ag_mois,
+            "canal_m": canal_m.fillna(0),
+            "mv_ecart": mv_ecart,
+            "v_daily": v_daily,
+            "st_cage": st_cage,
+            "eleader": self.eleader,
+            "anim": self.anim[self.anim["mois"] == f"{self.yr}-{self.mo:02d}"],
+            "peintures": self.peintures,
+            "raf": self.raf,
+            "dn_all": self.dn,
         }
 
-    def get_credit_summary(self) -> dict:
-        """KPIs crédit clients N vs N-1 vs N-2."""
-        c_m = self.fact_credit[self.fact_credit["num_mois"] == self.num_mois].sort_values("annee")
-        c_trend = self.fact_credit[self.fact_credit["annee"] == self.annee].sort_values("num_mois")
-        return {"comparatif_3ans": c_m, "trend_annee": c_trend}
-
-    def get_dn_summary(self) -> dict:
-        """Données DN / QA / NA / Régularité pour la semaine courante et l'historique."""
-        latest_w = self.fact_dn["semaine_iso"].max()
-        dn_now = self.fact_dn[self.fact_dn["semaine_iso"] == latest_w].merge(
-            self.dim_prod[["sku_id", "sku_nom"]], on="sku_id", how="left"
-        )
-        dn_typo = dn_now.groupby("typologie_pdv", as_index=False).agg(
-            univers_total=("univers_total", "mean"),
-            cumul_clients=("cumul_clients_distincts", "mean"),
-            dn_reelle_pct=("dn_reelle_pct", "mean"),
-            cible_dn_pct=("cible_dn_pct", "mean"),
-            qa_na_hecto=("qa_na_hecto", "mean"),
-            qa_na_cols=("qa_na_cols", "mean"),
-            regularite_pct=("taux_regularite_reachat_pct", "mean"),
-            freq_hebdo=("freq_achat_hebdo", "mean"),
-            vol_moy_cmd=("vol_moy_commande", "mean"),
-        ).sort_values("dn_reelle_pct", ascending=False)
-
-        dn_hebdo = self.fact_dn.groupby("semaine_iso", as_index=False).agg(
-            actifs_sem=("nb_clients_actifs_sem", "sum"),
-            dn_reelle_pct=("dn_reelle_pct", "mean"),
-            cible_dn_pct=("cible_dn_pct", "mean"),
-            qa_na_cols=("qa_na_cols", "mean"),
-            regularite_pct=("taux_regularite_reachat_pct", "mean"),
-        ).sort_values("semaine_iso")
-
-        return {"latest_week": latest_w, "by_typo": dn_typo, "trend_hebdo": dn_hebdo}
-
-    def get_force_vente_perf(self, role: str = "MV") -> pd.DataFrame:
-        """Performance Force de Vente (MV ou CS) sur le mois en cours."""
-        v_m = self.ventes_enr[
-            (self.ventes_enr["annee"] == self.annee) & (self.ventes_enr["num_mois"] == self.num_mois)
-        ]
-        fv = self.dim_fv[self.dim_fv["role"] == role].merge(
-            self.dim_geo[["code_agence", "nom_agence", "drv_region"]], on="code_agence", how="left"
-        )
-        perf = v_m.groupby("matricule_fv", as_index=False).agg(
-            volume_hl=("volume_hl", "sum"),
-            ca_ar=("ca_ar", "sum"),
-            nb_commandes=("nb_commandes", "sum"),
-            nb_refs=("nb_references_activees", "mean"),
-        )
-        res = fv.merge(perf, left_on="matricule", right_on="matricule_fv", how="left").fillna(0.0)
-        return res.sort_values("volume_hl", ascending=False).reset_index(drop=True)
-
-    def get_lancements_perf(self) -> pd.DataFrame:
-        """Performance des SKUs en lancement (est_lancement=True)."""
-        v = self.ventes_enr[self.ventes_enr["est_lancement"] == True]
-        v_m = v[(v["annee"] == self.annee) & (v["num_mois"] == self.num_mois)].groupby("sku_nom", as_index=False).agg(
-            hl_mois=("volume_hl", "sum"), ca_mois=("ca_ar", "sum")
-        )
-        v_ytd = v[(v["annee"] == self.annee) & (v["num_mois"] <= self.num_mois)].groupby("sku_nom", as_index=False).agg(
-            hl_ytd=("volume_hl", "sum")
-        )
-        v_ytd1 = v[(v["annee"] == self.annee - 1) & (v["num_mois"] <= self.num_mois)].groupby("sku_nom", as_index=False).agg(
-            hl_ytd_a1=("volume_hl", "sum")
-        )
-        df = v_m.merge(v_ytd, on="sku_nom", how="outer").merge(v_ytd1, on="sku_nom", how="outer").fillna(0.0)
-        df["vs_a1_ytd_pct"] = np.where(df["hl_ytd_a1"] > 0, (df["hl_ytd"] - df["hl_ytd_a1"]) / df["hl_ytd_a1"] * 100.0, 0.0)
-        return df.sort_values("hl_ytd", ascending=False).reset_index(drop=True)
-
-# ==============================================================================
+# ============================================================================
 # SECTION : charts_factory.py
-# ==============================================================================
-
-from pathlib import Path
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import matplotlib.ticker as mticker
-import numpy as np
-import pandas as pd
-
+# ============================================================================
+"""
+Générateur de graphiques haute résolution (matplotlib) pour les 3 rapports DCM STAR.
+"""
 
 plt.rcParams.update({
-    "font.family": "sans-serif",
-    "font.sans-serif": ["DejaVu Sans", "Calibri", "Arial"],
+    "font.family": "DejaVu Sans",
+    "font.size": 10,
     "axes.edgecolor": "#CBD5E1",
     "axes.linewidth": 0.8,
-    "axes.grid": True,
-    "grid.color": "#E2E8F0",
-    "grid.linestyle": "--",
-    "grid.linewidth": 0.6,
-    "figure.dpi": 300,
 })
 
 
-def _clean_ax(ax):
+def _save(fig, filename):
+    path = os.path.join(CHARTS_DIR, filename)
+    fig.savefig(path, dpi=220, bbox_inches="tight", pad_inches=0.1, transparent=True)
+    plt.close(fig)
+    return path
+
+
+def plot_historique_1993_2026(df_hist, filename="hist_1993_2026.png"):
+    fig, ax = plt.subplots(figsize=(11.5, 4.2))
+    x = df_hist["annee"].values
+    y = df_hist["volume_total_hl"].values
+    ax.fill_between(x, y, color="#93C5FD", alpha=0.45)
+    ax.plot(x, y, color="#2563EB", linewidth=2.2, marker="o", markersize=4.5)
+    max_y = y.max()
+    ax.axhline(max_y, color=HEX_RED, linewidth=2.0)
+    for xi, yi in zip(x, y):
+        if xi in [1993, 1998, 2001, 2007, 2011, 2016, 2020, 2023, 2024, 2025, 2026]:
+            ax.annotate(f"{yi:,.0f}".replace(",", " "), (xi, yi),
+                        textcoords="offset points", xytext=(0, 8), ha="center",
+                        fontsize=8.5, fontweight="bold",
+                        bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="#CBD5E1", alpha=0.9))
+    ax.set_xticks(x[::2])
+    ax.set_xticklabels([str(yr) for yr in x[::2]], fontsize=9)
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{int(v):,}".replace(",", " ")))
+    ax.grid(axis="y", linestyle="--", alpha=0.4)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
-    ax.set_axisbelow(True)
+    return _save(fig, filename)
 
 
-def chart_historique_1993_2026(df_hist: pd.DataFrame, filename: str = "hist_1993_2026.png") -> str:
-    """Courbe long terme 1993-2026 (Millions HL/an)."""
-    fig, ax = plt.subplots(figsize=(10.5, 4.2))
-    x = df_hist["annee"].values
-    y = df_hist["volume_m_hl"].values
-
-    ax.fill_between(x, y, color=HEX_COLORS["STAR_RED"], alpha=0.10)
-    ax.plot(x, y, color=HEX_COLORS["STAR_RED"], linewidth=2.6, marker="o", markersize=4)
-
-    # Annotations jalons clés
-    for yr_mark in [1993, 2005, 2015, 2020, 2024, 2026]:
-        row = df_hist[df_hist["annee"] == yr_mark]
-        if not row.empty:
-            val = float(row["volume_m_hl"].iloc[0])
-            ax.annotate(
-                f"{val:.2f}M", (yr_mark, val),
-                textcoords="offset points", xytext=(0, 9), ha="center",
-                fontsize=9, fontweight="bold", color=HEX_COLORS["DARK_TEXT"]
-            )
-
-    ax.set_ylabel("Volume Annuel (Millions HL)", fontsize=10, fontweight="bold", color=HEX_COLORS["DARK_TEXT"])
-    ax.set_ylim(0, max(y) * 1.18)
-    ax.set_xticks(range(1993, 2027, 3))
-    ax.tick_params(labelsize=9.5)
-    _clean_ax(ax)
-    out = CHARTS_DIR / filename
-    fig.savefig(out, dpi=300, transparent=True, bbox_inches="tight", pad_inches=0.1)
-    plt.close(fig)
-    return str(out)
-
-
-def chart_saisonnalite_3ans(ventes_enr: pd.DataFrame, filename: str = "saisonnalite_3ans.png") -> str:
-    """Comparatif mensuel 2024 vs 2025 vs 2026 (k HL)."""
-    grp = ventes_enr.groupby(["annee", "num_mois"], as_index=False)["volume_hl"].sum()
-    fig, ax = plt.subplots(figsize=(10.2, 4.2))
-    styles = {
-        2024: ("#94A3B8", "--", "o"),
-        2025: (HEX_COLORS["BLUE_ACCENT"], "-", "s"),
-        2026: (HEX_COLORS["STAR_RED"], "-", "D"),
-    }
-    for yr in [2024, 2025, 2026]:
-        sub = grp[grp["annee"] == yr].sort_values("num_mois")
-        c, ls, mk = styles[yr]
-        lw = 2.8 if yr == 2026 else 1.8
-        ax.plot(sub["num_mois"], sub["volume_hl"] / 1000.0, label=str(yr), color=c, linestyle=ls, marker=mk, linewidth=lw, markersize=5)
-
-    ax.set_xticks(range(1, 13))
-    ax.set_xticklabels([MOIS_COURTS_FR[m] for m in range(1, 13)], fontsize=9.5)
-    ax.set_ylabel("Volume (k HL)", fontsize=10, fontweight="bold", color=HEX_COLORS["DARK_TEXT"])
-    ax.legend(frameon=True, facecolor="white", edgecolor="#CBD5E1", fontsize=9.5, loc="upper left")
-    _clean_ax(ax)
-    out = CHARTS_DIR / filename
-    fig.savefig(out, dpi=300, transparent=True, bbox_inches="tight", pad_inches=0.1)
-    plt.close(fig)
-    return str(out)
-
-
-def chart_sop_12m(df_sop: pd.DataFrame, filename: str = "sop_12m.png") -> str:
-    """Prévisions S&OP 12 mois glissants : Budget R0 vs R2 vs Demand Plan S&OP."""
-    fig, ax = plt.subplots(figsize=(10.5, 4.2))
-    x = np.arange(len(df_sop))
-    w = 0.28
-    ax.bar(x - w, df_sop["r0_hl"] / 1000.0, width=w, label="Budget R0", color="#94A3B8")
-    ax.bar(x, df_sop["r2_hl"] / 1000.0, width=w, label="Objectif R2", color=HEX_COLORS["BLUE_ACCENT"])
-    ax.plot(x + w / 2, df_sop["sop_hl"] / 1000.0, color=HEX_COLORS["STAR_RED"], marker="o", linewidth=2.4, label="Demand Plan S&OP")
-
-    ax.set_xticks(x)
-    ax.set_xticklabels(df_sop["label"], fontsize=9, rotation=20)
-    ax.set_ylabel("Volume (k HL)", fontsize=10, fontweight="bold", color=HEX_COLORS["DARK_TEXT"])
-    ax.legend(frameon=True, facecolor="white", edgecolor="#CBD5E1", fontsize=9.5, loc="upper left")
-    _clean_ax(ax)
-    out = CHARTS_DIR / filename
-    fig.savefig(out, dpi=300, transparent=True, bbox_inches="tight", pad_inches=0.1)
-    plt.close(fig)
-    return str(out)
-
-
-def chart_ventes_journalieres(df_daily: pd.DataFrame, r0_mois: float, filename: str = "daily_sales.png") -> str:
-    """Courbe journalière : Barres HL/jour + Courbe cumulée vs Cible R0."""
-    fig, ax1 = plt.subplots(figsize=(8.0, 4.0))
+def plot_ventes_journalieres(df_daily, filename="ventes_daily.png"):
+    fig, ax = plt.subplots(figsize=(5.8, 3.3))
     x = np.arange(len(df_daily))
-    ax1.bar(x, df_daily["hl"] / 1000.0, color=HEX_COLORS["BLUE_ACCENT"], alpha=0.75, label="Ventes / jour (k HL)")
-    ax1.set_ylabel("Ventes Jour (k HL)", fontsize=9.5, color=HEX_COLORS["BLUE_ACCENT"], fontweight="bold")
+    y = df_daily["volume_hl"].values
+    ax.plot(x, y, color="#1E3A8A", linewidth=2.0, marker="o", markersize=3.5)
+    ax.fill_between(x, y, color="#DBEAFE", alpha=0.35)
+    step = max(1, len(x) // 5)
+    ax.set_xticks(x[::step])
+    ax.set_xticklabels([d[5:] for d in df_daily["date"].values[::step]], fontsize=8.5)
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{int(v/1000)}K" if v >= 1000 else str(int(v))))
+    ax.set_title("Évolution Ventes Journalières (HL)", fontsize=10.5, fontweight="bold", color="#1E293B")
+    ax.grid(axis="y", linestyle="--", alpha=0.4)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    return _save(fig, filename)
+
+
+def plot_mix_bars(df_mix, filename="mix_bars.png"):
+    fig, ax = plt.subplots(figsize=(8.2, 2.3))
+    segs = df_mix.index.tolist()
+    colors = ["#2563EB", "#0EA5E9", "#10B981", "#F59E0B", "#8B5CF6", "#64748B"]
+    y_labels = ["Mix Objectif R2", "Mix Réalisé Cumul"]
+    vals_obj = df_mix["Mix Obj R2 %"].values * 100
+    vals_real = df_mix["Mix Réel %"].values * 100
+
+    for row_idx, vals in enumerate([vals_obj, vals_real]):
+        left = 0.0
+        for s_idx, v in enumerate(vals):
+            ax.barh(row_idx, v, left=left, height=0.55, color=colors[s_idx % len(colors)], edgecolor="white")
+            if v > 6:
+                ax.text(left + v / 2, row_idx, f"{v:.1f}%", va="center", ha="center", color="white", fontsize=9, fontweight="bold")
+            left += v
+    ax.set_yticks([0, 1])
+    ax.set_yticklabels(y_labels, fontsize=9.5, fontweight="bold")
+    ax.set_xlim(0, 100)
+    ax.legend(segs, loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=len(segs), frameon=False, fontsize=8.5)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    return _save(fig, filename)
+
+
+def plot_dn_combo(df_sub, title_label, filename):
+    fig, ax1 = plt.subplots(figsize=(5.6, 3.1))
+    x = np.arange(len(df_sub))
+    sems = [s.replace("2026-", "") for s in df_sub["semaine_iso"].values]
+    vols = df_sub["volume_cols"].values
+    dn_pct = df_sub["dn_reelle_pct"].values
+
+    ax1.bar(x, vols, color="#84CC16", alpha=0.88, width=0.6, label="Volume (cols)")
+    ax1.set_ylabel("Volume (cols)", fontsize=9, color="#3F6212")
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(sems, rotation=35, fontsize=8)
+    ax1.spines["top"].set_visible(False)
+
+    ax2 = ax1.twinx()
+    ax2.plot(x, dn_pct, color="#6B21A8", linestyle="--", marker="o", markersize=4, linewidth=2, label="DN Cumul (%)")
+    ax2.set_ylabel("DN (%)", fontsize=9, color="#6B21A8")
+    ax2.set_ylim(0, 110)
+    ax2.spines["top"].set_visible(False)
+    ax1.set_title(title_label, fontsize=10, fontweight="bold")
+    return _save(fig, filename)
+
+
+def plot_qana_line(df_sub, title_label, filename):
+    fig, ax = plt.subplots(figsize=(5.4, 3.1))
+    x = np.arange(len(df_sub))
+    sems = [s.replace("2026-", "") for s in df_sub["semaine_iso"].values]
+    y = df_sub["qa_na_cols"].values
+    ax.plot(x, y, color="#0284C7", marker="o", linewidth=2.2, markersize=5)
+    ax.set_xticks(x)
+    ax.set_xticklabels(sems, rotation=35, fontsize=8)
+    ax.set_ylabel("QA / NA (cols)", fontsize=9)
+    ax.set_title(title_label, fontsize=10, fontweight="bold")
+    ax.grid(axis="y", linestyle="--", alpha=0.4)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    return _save(fig, filename)
+
+
+def plot_vol_vs_regularite(df_dn, filename="vol_vs_reg.png"):
+    sems = sorted(df_dn["semaine_iso"].unique())[-8:]
+    fig, axes = plt.subplots(1, 2, figsize=(11.2, 3.8))
+    for ax, typo, title in zip(axes, ["DS", "GMS"], ["Distributeur STAR", "GMS"]):
+        sub = df_dn[(df_dn["typologie_pdv"] == typo) & (df_dn["semaine_iso"].isin(sems))].groupby("semaine_iso").agg({
+            "vol_moy_commande": "mean", "vol_hebdo_moy_client": "mean", "taux_regularite_reachat_pct": "mean"
+        }).reindex(sems)
+        x = np.arange(len(sems))
+        w = 0.35
+        ax.bar(x - w / 2, sub["vol_moy_commande"], width=w, color="#2563EB", label="Vol Moy / Cmd")
+        ax.bar(x + w / 2, sub["vol_hebdo_moy_client"], width=w, color="#93C5FD", label="Vol Hebdo Moy")
+        ax2 = ax.twinx()
+        ax2.plot(x, sub["taux_regularite_reachat_pct"], color="#0EA5E9", marker="o", linewidth=2, label="Régularité (%)")
+        ax2.set_ylim(0, 100)
+        ax.set_xticks(x)
+        ax.set_xticklabels([s.replace("2026-", "") for s in sems], fontsize=8)
+        ax.set_title(title, fontsize=10.5, fontweight="bold")
+        ax.spines["top"].set_visible(False)
+        ax2.spines["top"].set_visible(False)
+    axes[0].legend(loc="upper left", fontsize=8, frameon=False)
+    return _save(fig, filename)
+
+
+def plot_stock_cageots(df_cage, filename="stock_cageots.png"):
+    fig, ax1 = plt.subplots(figsize=(11.2, 3.6))
+    x = np.arange(len(df_cage))
+    ax1.bar(x, df_cage["stock_cageots"], color="#0EA5E9", alpha=0.85, label="Stock moyen cageots")
+    ax1.axhline(3000, color=HEX_RED, linestyle="--", linewidth=1.5, label="Standard (3 000)")
+    ax2 = ax1.twinx()
+    ax2.plot(x, df_cage["couverture_cageots_j"], color="#1E3A8A", marker="o", linewidth=2, label="Couverture (j)")
     step = max(1, len(x) // 8)
     ax1.set_xticks(x[::step])
-    ax1.set_xticklabels(df_daily["jour"].iloc[::step], fontsize=8.5)
-    _clean_ax(ax1)
-
-    ax2 = ax1.twinx()
-    ax2.plot(x, df_daily["cumul_hl"] / 1000.0, color=HEX_COLORS["STAR_RED"], linewidth=2.5, label="Cumul Réalisé (k HL)")
-    ax2.axhline(r0_mois / 1000.0, color=HEX_COLORS["KPI_GREEN"], linestyle="--", linewidth=1.6, label=f"Cible R0 ({r0_mois/1000:.0f}k)")
-    ax2.set_ylabel("Cumul Mois (k HL)", fontsize=9.5, color=HEX_COLORS["STAR_RED"], fontweight="bold")
+    ax1.set_xticklabels([d[5:] for d in df_cage["date"].values[::step]], fontsize=8.5)
+    ax1.legend(loc="upper left", fontsize=8.5, frameon=False)
+    ax1.spines["top"].set_visible(False)
     ax2.spines["top"].set_visible(False)
-
-    lines1, labels1 = ax1.get_legend_handles_labels()
-    lines2, labels2 = ax2.get_legend_handles_labels()
-    ax1.legend(lines1 + lines2, labels1 + labels2, loc="upper left", fontsize=8.5, frameon=True, facecolor="white")
-
-    out = CHARTS_DIR / filename
-    fig.savefig(out, dpi=300, transparent=True, bbox_inches="tight", pad_inches=0.1)
-    plt.close(fig)
-    return str(out)
+    return _save(fig, filename)
 
 
-def chart_segment_bars(df_seg: pd.DataFrame, filename: str = "segments_bar.png") -> str:
-    """Barres horizontales par segment avec étiquette volume + % vs A-1."""
-    fig, ax = plt.subplots(figsize=(6.4, 4.1))
-    df_s = df_seg.iloc[::-1].reset_index(drop=True)
-    colors = [SEGMENT_COLORS.get(s, HEX_COLORS["STAR_RED"]) for s in df_s["segment"]]
-    bars = ax.barh(df_s["segment"], df_s["hl_n"] / 1000.0, color=colors, height=0.62)
-    max_x = (df_s["hl_n"] / 1000.0).max()
-    ax.set_xlim(0, max_x * 1.32)
-    for bar, (_, row) in zip(bars, df_s.iterrows()):
-        val_k = row["hl_n"] / 1000.0
-        vs1 = row["vs_a1_pct"]
-        sign = "+" if vs1 >= 0 else ""
-        ax.text(val_k + max_x * 0.02, bar.get_y() + bar.get_height() / 2,
-                f"{val_k:,.1f}k ({sign}{vs1:.1f}%)", va="center", fontsize=9, fontweight="bold", color=HEX_COLORS["DARK_TEXT"])
-    ax.set_xlabel("Volume (k HL)", fontsize=9.5, fontweight="bold")
-    _clean_ax(ax)
-    out = CHARTS_DIR / filename
-    fig.savefig(out, dpi=300, transparent=True, bbox_inches="tight", pad_inches=0.1)
-    plt.close(fig)
-    return str(out)
-
-
-def chart_dn_courbe_hebdo(df_dn_trend: pd.DataFrame, filename: str = "dn_courbe_hebdo.png") -> str:
-    """Combo Barres (Clients Actifs) + Courbe DN% cumulative vs Cible."""
-    fig, ax1 = plt.subplots(figsize=(9.5, 4.1))
-    x = np.arange(len(df_dn_trend))
-    ax1.bar(x, df_dn_trend["actifs_sem"] / 1000.0, color="#CBD5E1", label="Clients Actifs / sem (k)")
-    ax1.set_ylabel("Clients Actifs (k)", fontsize=9.5, color=HEX_COLORS["NEUTRAL_GRAY"], fontweight="bold")
-    ax1.set_xticks(x)
-    ax1.set_xticklabels(df_dn_trend["semaine_iso"].str[-3:], fontsize=9)
-    _clean_ax(ax1)
-
-    ax2 = ax1.twinx()
-    ax2.plot(x, df_dn_trend["dn_reelle_pct"], color=HEX_COLORS["STAR_RED"], marker="o", linewidth=2.5, label="DN Réelle Cumulée (%)")
-    ax2.plot(x, df_dn_trend["cible_dn_pct"], color=HEX_COLORS["KPI_GREEN"], linestyle="--", linewidth=1.8, label="Cible DN (%)")
-    ax2.set_ylabel("DN (%)", fontsize=9.5, color=HEX_COLORS["STAR_RED"], fontweight="bold")
-    ax2.set_ylim(0, 105)
-    ax2.spines["top"].set_visible(False)
-
-    l1, lb1 = ax1.get_legend_handles_labels()
-    l2, lb2 = ax2.get_legend_handles_labels()
-    ax1.legend(l1 + l2, lb1 + lb2, loc="upper left", fontsize=8.5, frameon=True, facecolor="white")
-    out = CHARTS_DIR / filename
-    fig.savefig(out, dpi=300, transparent=True, bbox_inches="tight", pad_inches=0.1)
-    plt.close(fig)
-    return str(out)
-
-
-def chart_qa_na_regularite(df_dn_trend: pd.DataFrame, filename: str = "qa_na_reg.png") -> str:
-    """Double barres QA/NA (cols) + Ligne Taux de Régularité / Réachat (%)."""
-    fig, ax1 = plt.subplots(figsize=(9.5, 4.1))
-    x = np.arange(len(df_dn_trend))
-    ax1.bar(x, df_dn_trend["qa_na_cols"], width=0.55, color=HEX_COLORS["BLUE_ACCENT"], alpha=0.82, label="QA/NA Moyen (Cols)")
-    ax1.set_ylabel("QA / NA (Cols)", fontsize=9.5, color=HEX_COLORS["BLUE_ACCENT"], fontweight="bold")
-    ax1.set_xticks(x)
-    ax1.set_xticklabels(df_dn_trend["semaine_iso"].str[-3:], fontsize=9)
-    _clean_ax(ax1)
-
-    ax2 = ax1.twinx()
-    ax2.plot(x, df_dn_trend["regularite_pct"], color=HEX_COLORS["KPI_GREEN"], marker="D", linewidth=2.4, label="Taux Régularité (%)")
-    ax2.set_ylabel("Régularité (%)", fontsize=9.5, color=HEX_COLORS["KPI_GREEN"], fontweight="bold")
-    ax2.set_ylim(30, 100)
-    ax2.spines["top"].set_visible(False)
-
-    l1, lb1 = ax1.get_legend_handles_labels()
-    l2, lb2 = ax2.get_legend_handles_labels()
-    ax1.legend(l1 + l2, lb1 + lb2, loc="upper left", fontsize=8.5, frameon=True, facecolor="white")
-    out = CHARTS_DIR / filename
-    fig.savefig(out, dpi=300, transparent=True, bbox_inches="tight", pad_inches=0.1)
-    plt.close(fig)
-    return str(out)
-
-
-def chart_stock_cageots(df_trend: pd.DataFrame, filename: str = "stock_cageots.png") -> str:
-    """Évolution du stock moyen cageots et couverture en jours."""
-    fig, ax1 = plt.subplots(figsize=(9.5, 4.0))
-    x = np.arange(len(df_trend))
-    ax1.bar(x, df_trend["stock_cageots"] / 1000.0, color=HEX_COLORS["TEAL_ACCENT"], alpha=0.78, label="Stock Cageots (k)")
-    ax1.set_ylabel("Stock Cageots (k)", fontsize=9.5, color=HEX_COLORS["TEAL_ACCENT"], fontweight="bold")
-    ax1.set_xticks(x)
-    ax1.set_xticklabels(pd.to_datetime(df_trend["date"]).dt.strftime("%d/%m"), fontsize=8.5, rotation=20)
-    _clean_ax(ax1)
-
-    ax2 = ax1.twinx()
-    ax2.plot(x, df_trend["couv_cageots_j"], color=HEX_COLORS["STAR_RED"], marker="o", linewidth=2.4, label="Couverture (Jours)")
-    ax2.axhline(10.0, color=HEX_COLORS["WARNING_AMBER"], linestyle="--", linewidth=1.4, label="Seuil Min (10 j)")
-    ax2.set_ylabel("Couverture (Jours)", fontsize=9.5, color=HEX_COLORS["STAR_RED"], fontweight="bold")
-    ax2.set_ylim(0, max(22, df_trend["couv_cageots_j"].max() * 1.25))
-    ax2.spines["top"].set_visible(False)
-
-    l1, lb1 = ax1.get_legend_handles_labels()
-    l2, lb2 = ax2.get_legend_handles_labels()
-    ax1.legend(l1 + l2, lb1 + lb2, loc="upper left", fontsize=8.5, frameon=True, facecolor="white")
-    out = CHARTS_DIR / filename
-    fig.savefig(out, dpi=300, transparent=True, bbox_inches="tight", pad_inches=0.1)
-    plt.close(fig)
-    return str(out)
-
-
-def chart_deconsignation_12m(df_dc_12m: pd.DataFrame, filename: str = "decons_12m.png") -> str:
-    """Tendance déconsignation 12 mois glissants vs cible 95%."""
-    fig, ax = plt.subplots(figsize=(9.5, 4.0))
-    x = np.arange(len(df_dc_12m))
-    labels = [f"{MOIS_COURTS_FR[int(r['num_mois'])]} {str(int(r['annee']))[-2:]}" for _, r in df_dc_12m.iterrows()]
-    ax.plot(x, df_dc_12m["taux_dc_pct"], color=HEX_COLORS["STAR_RED"], marker="o", linewidth=2.5, label="Taux Déconsignation 12M (%)")
-    ax.axhline(95.0, color=HEX_COLORS["KPI_GREEN"], linestyle="--", linewidth=1.8, label="Objectif Cible (95.0%)")
-    for xi, yi in zip(x, df_dc_12m["taux_dc_pct"]):
-        ax.annotate(f"{yi:.1f}%", (xi, yi), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=8.5, fontweight="bold")
+def plot_peintures_murales(df_peint, filename="peintures_murales.png"):
+    fig, ax = plt.subplots(figsize=(6.2, 2.8))
+    x = np.arange(len(df_peint))
+    bars = ax.bar(x, df_peint["pdv_realises"], color=HEX_RED, width=0.55)
+    for b, val in zip(bars, df_peint["pdv_realises"]):
+        ax.text(b.get_x() + b.get_width() / 2, val + 0.8, str(int(val)), ha="center", fontsize=9.5, fontweight="bold")
     ax.set_xticks(x)
-    ax.set_xticklabels(labels, fontsize=8.5, rotation=20)
-    ax.set_ylabel("Taux DC (%)", fontsize=9.5, fontweight="bold")
-    ax.set_ylim(85, 102)
-    ax.legend(loc="lower right", fontsize=9, frameon=True, facecolor="white")
-    _clean_ax(ax)
-    out = CHARTS_DIR / filename
-    fig.savefig(out, dpi=300, transparent=True, bbox_inches="tight", pad_inches=0.1)
-    plt.close(fig)
-    return str(out)
+    ax.set_xticklabels(df_peint["code_agence"].values, fontsize=9)
+    ax.set_ylim(0, df_peint["pdv_realises"].max() * 1.25)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["left"].set_visible(False)
+    ax.set_yticks([])
+    return _save(fig, filename)
 
 
-def chart_credit_evolution(df_credit_trend: pd.DataFrame, filename: str = "credit_evol.png") -> str:
-    """Encours crédit (Mds Ar) + Durée moyenne de paiement (jours)."""
-    fig, ax1 = plt.subplots(figsize=(9.5, 4.0))
-    x = np.arange(len(df_credit_trend))
-    ax1.bar(x, df_credit_trend["encours_credit_ar"] / 1e9, color="#94A3B8", alpha=0.85, label="Encours Crédit (Mds Ar)")
-    ax1.set_ylabel("Encours (Mds Ar)", fontsize=9.5, fontweight="bold", color=HEX_COLORS["DARK_TEXT"])
-    ax1.set_xticks(x)
-    ax1.set_xticklabels([MOIS_COURTS_FR[int(m)] for m in df_credit_trend["num_mois"]], fontsize=9)
-    _clean_ax(ax1)
+def plot_eleader_tendance(df_el, filename="eleader_tendance.png"):
+    fig, ax = plt.subplots(figsize=(10.0, 3.2))
+    x = np.arange(len(df_el))
+    y = df_el["nb_ds_eleader_actifs"].values
+    ax.plot(x, y, color="#2563EB", marker="o", linewidth=2.4, markersize=5)
+    for xi, yi in zip(x, y):
+        ax.text(xi, yi + 3, str(int(yi)), ha="center", fontsize=8.5, fontweight="bold")
+    ax.set_xticks(x)
+    ax.set_xticklabels(df_el["mois"].values, fontsize=8.5)
+    ax.set_ylabel("DS actifs / mois", fontsize=9.5)
+    ax.grid(axis="y", linestyle="--", alpha=0.4)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    return _save(fig, filename)
 
-    ax2 = ax1.twinx()
-    ax2.plot(x, df_credit_trend["duree_moy_paiement_j"], color=HEX_COLORS["STAR_RED"], marker="o", linewidth=2.4, label="Durée Moy. Paiement (j)")
-    ax2.set_ylabel("Durée Paiement (Jours)", fontsize=9.5, fontweight="bold", color=HEX_COLORS["STAR_RED"])
-    ax2.set_ylim(8, 20)
-    ax2.spines["top"].set_visible(False)
-
-    l1, lb1 = ax1.get_legend_handles_labels()
-    l2, lb2 = ax2.get_legend_handles_labels()
-    ax1.legend(l1 + l2, lb1 + lb2, loc="upper left", fontsize=8.5, frameon=True, facecolor="white")
-    out = CHARTS_DIR / filename
-    fig.savefig(out, dpi=300, transparent=True, bbox_inches="tight", pad_inches=0.1)
-    plt.close(fig)
-    return str(out)
-
-# ==============================================================================
+# ============================================================================
 # SECTION : ppt_helpers.py
-# ==============================================================================
-
-from PIL import Image
-from pptx import Presentation
-from pptx.dml.color import RGBColor
-from pptx.enum.shapes import MSO_SHAPE
-from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
-from pptx.oxml.ns import qn
-from pptx.oxml import parse_xml
-from pptx.util import Inches, Pt
+# ============================================================================
+"""
+Utilitaires python-pptx pour la mise en page STAR Madagascar (16:9 widescreen).
+"""
 
 
-
-def create_presentation() -> Presentation:
-    """Initialise une présentation 16:9 Widescreen."""
+def new_presentation():
     prs = Presentation()
-    prs.slide_width = SLIDE_WIDTH
-    prs.slide_height = SLIDE_HEIGHT
+    prs.slide_width = Inches(SLIDE_WIDTH_IN)
+    prs.slide_height = Inches(SLIDE_HEIGHT_IN)
     return prs
 
 
-def _set_cell_margins(cell, top=0.05, bottom=0.05, left=0.08, right=0.08):
-    cell.margin_top = Inches(top)
-    cell.margin_bottom = Inches(bottom)
-    cell.margin_left = Inches(left)
-    cell.margin_right = Inches(right)
-
-
-def _set_cell_border(cell, border_color="CBD5E1", border_width="6350"):
-    tcPr = cell._tc.get_or_add_tcPr()
-    for edge in ("lnL", "lnR", "lnT", "lnB"):
-        for existing in tcPr.findall(qn(f"a:{edge}")):
-            tcPr.remove(existing)
-        ln = parse_xml(
-            f'<a:{edge} xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" w="{border_width}" cap="flat" cmpd="sng" algn="ctr">'
-            f'<a:solidFill><a:srgbClr val="{border_color}"/></a:solidFill>'
-            f'</a:{edge}>'
-        )
-        tcPr.append(ln)
-
-
-def add_cover_slide(prs: Presentation, kicker: str, title: str, subtitle: str, meta: str):
-    """Ajoute une slide de couverture exécutive aux couleurs STAR Madagascar."""
+def add_star_cover(prs, title, subtitle):
     slide = prs.slides.add_slide(prs.slide_layouts[6])
+    if os.path.exists(LOGO_COVER_PATH):
+        slide.shapes.add_picture(LOGO_COVER_PATH, Inches(0), Inches(0),
+                                 width=Inches(SLIDE_WIDTH_IN), height=Inches(SLIDE_HEIGHT_IN))
+    else:
+        bg = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(SLIDE_WIDTH_IN / 2), Inches(0),
+                                    Inches(SLIDE_WIDTH_IN / 2), Inches(SLIDE_HEIGHT_IN))
+        bg.fill.solid()
+        bg.fill.fore_color.rgb = STAR_RED
+        bg.line.fill.background()
 
-    # Fond sombre exécutif
-    bg = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
-    bg.fill.solid()
-    bg.fill.fore_color.rgb = COLORS["STAR_DARK"]
-    bg.line.fill.background()
-
-    # Bande verticale Rouge STAR à gauche
-    stripe = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, 0, Inches(0.28), SLIDE_HEIGHT)
-    stripe.fill.solid()
-    stripe.fill.fore_color.rgb = COLORS["STAR_RED"]
-    stripe.line.fill.background()
-
-    # Cercle décoratif discret en haut à droite
-    deco = slide.shapes.add_shape(MSO_SHAPE.OVAL, Inches(9.8), Inches(-1.2), Inches(4.8), Inches(4.8))
-    deco.fill.solid()
-    deco.fill.fore_color.rgb = COLORS["STAR_RED_DARK"]
-    deco.line.fill.background()
-
-    # Badge Kicker
-    pill = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.95), Inches(1.45), Inches(3.8), Inches(0.42))
-    pill.fill.solid()
-    pill.fill.fore_color.rgb = COLORS["STAR_RED"]
-    pill.line.fill.background()
-    tf_p = pill.text_frame
-    tf_p.vertical_anchor = MSO_ANCHOR.MIDDLE
-    p_p = tf_p.paragraphs[0]
-    p_p.text = kicker.upper()
-    p_p.alignment = PP_ALIGN.CENTER
-    p_p.font.name = FONT_BODY
-    p_p.font.size = Pt(11)
-    p_p.font.bold = True
-    p_p.font.color.rgb = COLORS["WHITE"]
-
-    # Titre Principal
-    tb = slide.shapes.add_textbox(Inches(0.95), Inches(2.15), Inches(10.5), Inches(2.2))
+    tb = slide.shapes.add_textbox(Inches(7.0), Inches(2.6), Inches(5.8), Inches(2.5))
     tf = tb.text_frame
     tf.word_wrap = True
     p = tf.paragraphs[0]
     p.text = title
-    p.font.name = FONT_DISPLAY
-    p.font.size = Pt(40)
+    p.font.name = "Calibri"
+    p.font.size = Pt(34)
     p.font.bold = True
-    p.font.color.rgb = COLORS["WHITE"]
+    p.font.color.rgb = WHITE
 
-    # Sous-titre
-    tb_sub = slide.shapes.add_textbox(Inches(0.95), Inches(4.25), Inches(10.0), Inches(1.1))
-    tf_sub = tb_sub.text_frame
-    tf_sub.word_wrap = True
-    ps = tf_sub.paragraphs[0]
-    ps.text = subtitle
-    ps.font.name = FONT_BODY
-    ps.font.size = Pt(18)
-    ps.font.color.rgb = COLORS["BORDER_GRAY"]
-
-    # Ligne de séparation & Métadonnées bas de page
-    line = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.95), Inches(6.05), Inches(11.4), Inches(0.02))
-    line.fill.solid()
-    line.fill.fore_color.rgb = COLORS["NEUTRAL_GRAY"]
-    line.line.fill.background()
-
-    tb_meta = slide.shapes.add_textbox(Inches(0.95), Inches(6.22), Inches(11.4), Inches(0.5))
-    tf_m = tb_meta.text_frame
-    pm = tf_m.paragraphs[0]
-    pm.text = meta
-    pm.font.name = FONT_BODY
-    pm.font.size = Pt(12)
-    pm.font.color.rgb = COLORS["BORDER_GRAY"]
+    p2 = tf.add_paragraph()
+    p2.text = subtitle
+    p2.font.name = "Calibri"
+    p2.font.size = Pt(18)
+    p2.font.color.rgb = WHITE
+    p2.space_before = Pt(12)
     return slide
 
 
-def add_section_slide(prs: Presentation, num_str: str, title: str, subtitle: str):
-    """Ajoute une slide de séparation de chapitre (fond sombre)."""
-    slide = prs.slides.add_slide(prs.slide_layouts[6])
-    bg = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
-    bg.fill.solid()
-    bg.fill.fore_color.rgb = COLORS["STAR_DARK"]
-    bg.line.fill.background()
+def add_star_header(slide, title, subtitle=None, active_tab=None):
+    # Logo STAR en haut à gauche
+    if os.path.exists(LOGO_SMALL_PATH):
+        slide.shapes.add_picture(LOGO_SMALL_PATH, Inches(0.25), Inches(0.12), height=Inches(0.42))
 
-    bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.9), Inches(2.3), Inches(1.1), Inches(0.08))
-    bar.fill.solid()
-    bar.fill.fore_color.rgb = COLORS["STAR_RED"]
-    bar.line.fill.background()
-
-    tb_num = slide.shapes.add_textbox(Inches(0.9), Inches(1.5), Inches(3.0), Inches(0.7))
-    pn = tb_num.text_frame.paragraphs[0]
-    pn.text = num_str
-    pn.font.name = FONT_DISPLAY
-    pn.font.size = Pt(36)
-    pn.font.bold = True
-    pn.font.color.rgb = COLORS["STAR_RED"]
-
-    tb_t = slide.shapes.add_textbox(Inches(0.9), Inches(2.6), Inches(11.0), Inches(1.5))
-    tf_t = tb_t.text_frame
-    tf_t.word_wrap = True
-    pt = tf_t.paragraphs[0]
-    pt.text = title
-    pt.font.name = FONT_DISPLAY
-    pt.font.size = Pt(34)
-    pt.font.bold = True
-    pt.font.color.rgb = COLORS["WHITE"]
-
-    tb_s = slide.shapes.add_textbox(Inches(0.9), Inches(4.0), Inches(10.0), Inches(1.0))
-    tf_s = tb_s.text_frame
-    tf_s.word_wrap = True
-    ps = tf_s.paragraphs[0]
-    ps.text = subtitle
-    ps.font.name = FONT_BODY
-    ps.font.size = Pt(16)
-    ps.font.color.rgb = COLORS["BORDER_GRAY"]
-    return slide
-
-
-def add_content_slide(
-    prs: Presentation,
-    kicker: str,
-    title: str,
-    subtitle: str,
-    report_label: str,
-    slide_num: int,
-    total_slides: int,
-    nav_sections: list = None,
-    active_nav: str = None,
-):
-    """Crée une slide de contenu standardisée avec en-tête STAR, barre de nav optionnelle et pied de page."""
-    slide = prs.slides.add_slide(prs.slide_layouts[6])
-
-    # Fond clair
-    bg = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, 0, SLIDE_WIDTH, SLIDE_HEIGHT)
-    bg.fill.solid()
-    bg.fill.fore_color.rgb = COLORS["WHITE"]
-    bg.line.fill.background()
-
-    # Bandeau supérieur Rouge STAR
-    top_bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, 0, SLIDE_WIDTH, Inches(0.07))
-    top_bar.fill.solid()
-    top_bar.fill.fore_color.rgb = COLORS["STAR_RED"]
-    top_bar.line.fill.background()
-
-    # Kicker
-    tb_k = slide.shapes.add_textbox(Inches(0.45), Inches(0.16), Inches(6.5), Inches(0.28))
-    pk = tb_k.text_frame.paragraphs[0]
-    pk.text = kicker.upper()
-    pk.font.name = FONT_BODY
-    pk.font.size = Pt(9.5)
-    pk.font.bold = True
-    pk.font.color.rgb = COLORS["STAR_RED"]
-
-    # Barre de navigation horizontale (pour le Reporting Mensuel 28 slides)
-    if nav_sections:
-        nav_w = Inches(1.05)
-        start_x = SLIDE_WIDTH - Inches(0.45) - nav_w * len(nav_sections) - Inches(0.06) * (len(nav_sections) - 1)
-        for idx, sec in enumerate(nav_sections):
-            x = start_x + idx * (nav_w + Inches(0.06))
-            is_act = (sec == active_nav)
-            pill = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, x, Inches(0.14), nav_w, Inches(0.26))
-            pill.fill.solid()
-            pill.fill.fore_color.rgb = COLORS["STAR_RED"] if is_act else COLORS["CARD_BG"]
-            pill.line.fill.background()
-            tf_n = pill.text_frame
-            tf_n.vertical_anchor = MSO_ANCHOR.MIDDLE
-            pn = tf_n.paragraphs[0]
-            pn.text = sec
-            pn.alignment = PP_ALIGN.CENTER
-            pn.font.name = FONT_BODY
-            pn.font.size = Pt(8)
-            pn.font.bold = is_act
-            pn.font.color.rgb = COLORS["WHITE"] if is_act else COLORS["NEUTRAL_GRAY"]
+    # Barre de navigation 6 onglets pour le Reporting Mensuel
+    top_title = 0.55 if active_tab else 0.22
+    if active_tab:
+        tabs = MENSUEL_TABS
+        start_x = 1.65
+        tab_w = 1.72
+        for i, tab in enumerate(tabs):
+            shp = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(start_x + i * (tab_w + 0.04)),
+                                         Inches(0.12), Inches(tab_w), Inches(0.32))
+            shp.fill.solid()
+            shp.fill.fore_color.rgb = STAR_RED if tab == active_tab else RGBColor(0xD1, 0xD5, 0xDB)
+            shp.line.fill.background()
+            tf = shp.text_frame
+            tf.word_wrap = False
+            p = tf.paragraphs[0]
+            p.text = tab
+            p.alignment = PP_ALIGN.CENTER
+            p.font.size = Pt(8)
+            p.font.bold = True
+            p.font.color.rgb = WHITE
 
     # Titre principal
-    tb_t = slide.shapes.add_textbox(Inches(0.45), Inches(0.42), Inches(12.4), Inches(0.42))
-    tf_t = tb_t.text_frame
-    tf_t.word_wrap = True
-    pt = tf_t.paragraphs[0]
-    pt.text = title
-    pt.font.name = FONT_DISPLAY
-    pt.font.size = Pt(20)
-    pt.font.bold = True
-    pt.font.color.rgb = COLORS["STAR_DARK"]
-
-    # Sous-titre
-    if subtitle:
-        tb_s = slide.shapes.add_textbox(Inches(0.45), Inches(0.84), Inches(12.4), Inches(0.30))
-        tf_s = tb_s.text_frame
-        tf_s.word_wrap = True
-        ps = tf_s.paragraphs[0]
-        ps.text = subtitle
-        ps.font.name = FONT_BODY
-        ps.font.size = Pt(11)
-        ps.font.color.rgb = COLORS["NEUTRAL_GRAY"]
-
-    # Ligne de séparation sous en-tête
-    sep = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.45), Inches(1.18), Inches(12.43), Inches(0.015))
-    sep.fill.solid()
-    sep.fill.fore_color.rgb = COLORS["BORDER_GRAY"]
-    sep.line.fill.background()
-
-    # Pied de page STAR
-    f_line = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.45), Inches(7.10), Inches(12.43), Inches(0.012))
-    f_line.fill.solid()
-    f_line.fill.fore_color.rgb = COLORS["BORDER_GRAY"]
-    f_line.line.fill.background()
-
-    tb_fl = slide.shapes.add_textbox(Inches(0.45), Inches(7.14), Inches(6.0), Inches(0.28))
-    pfl = tb_fl.text_frame.paragraphs[0]
-    pfl.text = f"STAR Madagascar — Direction Commerciale | {report_label}"
-    pfl.font.name = FONT_BODY
-    pfl.font.size = Pt(8.5)
-    pfl.font.color.rgb = COLORS["NEUTRAL_GRAY"]
-
-    tb_fr = slide.shapes.add_textbox(Inches(10.8), Inches(7.14), Inches(2.08), Inches(0.28))
-    pfr = tb_fr.text_frame.paragraphs[0]
-    pfr.text = f"Slide {slide_num} / {total_slides}"
-    pfr.alignment = PP_ALIGN.RIGHT
-    pfr.font.name = FONT_BODY
-    pfr.font.size = Pt(8.5)
-    pfr.font.bold = True
-    pfr.font.color.rgb = COLORS["STAR_DARK"]
-
-    return slide
-
-
-def add_kpi_cards(slide, cards: list, top: float = 1.32, height: float = 1.15):
-    """
-    Dessine une rangée de 2 à 5 cartes KPI.
-    cards = [{"label": ..., "value": ..., "delta": ..., "positive": True|False|None}, ...]
-    """
-    n = len(cards)
-    gap = 0.20
-    total_w = 12.43
-    card_w = (total_w - gap * (n - 1)) / n
-
-    for i, c in enumerate(cards):
-        x = Inches(0.45 + i * (card_w + gap))
-        y = Inches(top)
-        w = Inches(card_w)
-        h = Inches(height)
-
-        box = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, x, y, w, h)
-        box.fill.solid()
-        box.fill.fore_color.rgb = COLORS["LIGHT_BG"]
-        box.line.color.rgb = COLORS["BORDER_GRAY"]
-        box.line.width = Pt(0.75)
-
-        # Barre accent à gauche de la carte
-        pos = c.get("positive")
-        acc_color = COLORS["KPI_GREEN"] if pos is True else (COLORS["STAR_RED"] if pos is False else COLORS["BLUE_ACCENT"])
-        bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, x, y + Inches(0.12), Inches(0.07), h - Inches(0.24))
-        bar.fill.solid()
-        bar.fill.fore_color.rgb = acc_color
-        bar.line.fill.background()
-
-        tb = slide.shapes.add_textbox(x + Inches(0.16), y + Inches(0.08), w - Inches(0.24), h - Inches(0.14))
-        tf = tb.text_frame
-        tf.word_wrap = True
-
-        p1 = tf.paragraphs[0]
-        p1.text = c["label"].upper()
-        p1.font.name = FONT_BODY
-        p1.font.size = Pt(9)
-        p1.font.bold = True
-        p1.font.color.rgb = COLORS["NEUTRAL_GRAY"]
-
-        p2 = tf.add_paragraph()
-        p2.text = c["value"]
-        p2.font.name = FONT_DISPLAY
-        p2.font.size = Pt(22)
-        p2.font.bold = True
-        p2.font.color.rgb = COLORS["STAR_DARK"]
-
-        if c.get("delta"):
-            p3 = tf.add_paragraph()
-            p3.text = c["delta"]
-            p3.font.name = FONT_BODY
-            p3.font.size = Pt(9.5)
-            p3.font.bold = True
-            p3.font.color.rgb = acc_color
-
-
-def add_styled_table(
-    slide,
-    columns: list,
-    rows: list,
-    left: float = 0.45,
-    top: float = 2.65,
-    width: float = 12.43,
-    row_height: float = 0.34,
-    col_widths: list = None,
-    right_align_cols: set = None,
-    cond_cols: dict = None,
-    font_size: float = 9.5,
-):
-    """
-    Crée un tableau stylé avec mise en forme conditionnelle.
-    cond_cols = {col_idx: "pct" | "statut" | "dc"}
-    """
-    right_align_cols = right_align_cols or set()
-    cond_cols = cond_cols or {}
-
-    n_rows = len(rows) + 1
-    n_cols = len(columns)
-    tbl_shape = slide.shapes.add_table(n_rows, n_cols, Inches(left), Inches(top), Inches(width), Inches(n_rows * row_height))
-    table = tbl_shape.table
-
-    if col_widths:
-        for idx, cw in enumerate(col_widths):
-            table.columns[idx].width = Inches(cw)
-    else:
-        w_each = width / n_cols
-        for idx in range(n_cols):
-            table.columns[idx].width = Inches(w_each)
-
-    # En-tête
-    for c_idx, col_name in enumerate(columns):
-        cell = table.cell(0, c_idx)
-        cell.fill.solid()
-        cell.fill.fore_color.rgb = COLORS["STAR_DARK"]
-        cell.vertical_anchor = MSO_ANCHOR.MIDDLE
-        _set_cell_margins(cell, 0.04, 0.04, 0.06, 0.06)
-        _set_cell_border(cell, "1A1F2B")
-        p = cell.text_frame.paragraphs[0]
-        p.text = str(col_name)
-        p.alignment = PP_ALIGN.RIGHT if c_idx in right_align_cols else PP_ALIGN.LEFT
-        p.font.name = FONT_BODY
-        p.font.size = Pt(font_size)
-        p.font.bold = True
-        p.font.color.rgb = COLORS["WHITE"]
-
-    # Lignes
-    for r_idx, row in enumerate(rows):
-        is_total = str(row[0]).upper().startswith("TOTAL")
-        for c_idx, val in enumerate(row):
-            cell = table.cell(r_idx + 1, c_idx)
-            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
-            _set_cell_margins(cell, 0.03, 0.03, 0.06, 0.06)
-            _set_cell_border(cell, "E2E8F0")
-
-            bg_col = COLORS["CARD_BG"] if is_total else (COLORS["WHITE"] if r_idx % 2 == 0 else COLORS["LIGHT_BG"])
-            txt_col = COLORS["STAR_DARK"]
-            bold = is_total
-
-            # Coloration conditionnelle
-            if c_idx in cond_cols and not is_total:
-                mode = cond_cols[c_idx]
-                s_val = str(val).strip()
-                if mode == "pct":
-                    try:
-                        num = float(s_val.replace("%", "").replace("+", "").replace("pts", "").replace(",", ".").strip())
-                        if num >= 0:
-                            bg_col = COLORS["SOFT_GREEN_BG"]
-                            txt_col = COLORS["KPI_GREEN"]
-                            bold = True
-                        elif num < -5.0:
-                            bg_col = COLORS["SOFT_RED_BG"]
-                            txt_col = COLORS["STAR_RED"]
-                            bold = True
-                        else:
-                            bg_col = COLORS["SOFT_AMBER_BG"]
-                            txt_col = COLORS["WARNING_AMBER"]
-                            bold = True
-                    except ValueError:
-                        pass
-                elif mode == "statut":
-                    if "Rupture" in s_val:
-                        bg_col = COLORS["SOFT_RED_BG"]
-                        txt_col = COLORS["STAR_RED"]
-                        bold = True
-                    elif "Critique" in s_val:
-                        bg_col = COLORS["SOFT_AMBER_BG"]
-                        txt_col = COLORS["WARNING_AMBER"]
-                        bold = True
-                    elif "OK" in s_val:
-                        bg_col = COLORS["SOFT_GREEN_BG"]
-                        txt_col = COLORS["KPI_GREEN"]
-                        bold = True
-                elif mode == "dc":
-                    try:
-                        num = float(s_val.replace("%", "").replace(",", ".").strip())
-                        if num >= 95.0:
-                            bg_col = COLORS["SOFT_GREEN_BG"]
-                            txt_col = COLORS["KPI_GREEN"]
-                            bold = True
-                        elif num < 88.0:
-                            bg_col = COLORS["SOFT_RED_BG"]
-                            txt_col = COLORS["STAR_RED"]
-                            bold = True
-                    except ValueError:
-                        pass
-
-            cell.fill.solid()
-            cell.fill.fore_color.rgb = bg_col
-            p = cell.text_frame.paragraphs[0]
-            p.text = str(val)
-            p.alignment = PP_ALIGN.RIGHT if c_idx in right_align_cols else PP_ALIGN.LEFT
-            p.font.name = FONT_BODY
-            p.font.size = Pt(font_size)
-            p.font.bold = bold
-            p.font.color.rgb = txt_col
-
-    return tbl_shape
-
-
-def add_callout_box(slide, title: str, bullets: list, left: float, top: float, width: float, height: float, accent_key: str = "STAR_RED"):
-    """Ajoute un encadré de synthèse ou de recommandations."""
-    box = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(left), Inches(top), Inches(width), Inches(height))
-    box.fill.solid()
-    box.fill.fore_color.rgb = COLORS["LIGHT_BG"]
-    box.line.color.rgb = COLORS["BORDER_GRAY"]
-    box.line.width = Pt(0.75)
-
-    bar = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(left), Inches(top + 0.1), Inches(0.07), Inches(height - 0.2))
-    bar.fill.solid()
-    bar.fill.fore_color.rgb = COLORS[accent_key]
-    bar.line.fill.background()
-
-    tb = slide.shapes.add_textbox(Inches(left + 0.16), Inches(top + 0.10), Inches(width - 0.24), Inches(height - 0.16))
+    title_x = 0.35 if active_tab else 1.50
+    title_w = 12.2 if active_tab else 11.4
+    tb = slide.shapes.add_textbox(Inches(title_x), Inches(top_title), Inches(title_w), Inches(0.55))
     tf = tb.text_frame
     tf.word_wrap = True
-    p0 = tf.paragraphs[0]
-    p0.text = title
-    p0.font.name = FONT_BODY
-    p0.font.size = Pt(11.5)
-    p0.font.bold = True
-    p0.font.color.rgb = COLORS[accent_key]
+    p = tf.paragraphs[0]
+    p.text = title
+    p.font.name = "Calibri"
+    p.font.size = Pt(22)
+    p.font.bold = True
+    p.font.color.rgb = STAR_RED
 
-    for b in bullets:
-        pb = tf.add_paragraph()
-        pb.text = f"• {b}"
-        pb.space_before = Pt(4)
-        pb.font.name = FONT_BODY
-        pb.font.size = Pt(10)
-        pb.font.color.rgb = COLORS["DARK_TEXT"]
-    return box
+    if subtitle:
+        p2 = tf.add_paragraph()
+        p2.text = subtitle
+        p2.font.name = "Calibri"
+        p2.font.size = Pt(12)
+        p2.font.color.rgb = DARK_TEXT
+
+    # Pied de page STAR (ligne rouge gauche + pavé rouge droite)
+    line_l = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.35), Inches(7.18), Inches(1.4), Inches(0.03))
+    line_l.fill.solid()
+    line_l.fill.fore_color.rgb = STAR_RED
+    line_l.line.fill.background()
+
+    blk_r = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(11.7), Inches(7.05), Inches(1.633), Inches(0.45))
+    blk_r.fill.solid()
+    blk_r.fill.fore_color.rgb = STAR_RED
+    blk_r.line.fill.background()
 
 
-def add_chart_image(slide, img_path: str, left: float, top: float, max_width: float, max_height: float):
-    """Insère un graphique PNG en préservant strictement son ratio d'aspect."""
-    with Image.open(img_path) as im:
-        iw, ih = im.size
-    ratio = iw / ih
-    w = max_width
-    h = w / ratio
-    if h > max_height:
-        h = max_height
-        w = h * ratio
-    slide.shapes.add_picture(img_path, Inches(left), Inches(top), width=Inches(w), height=Inches(h))
+def add_kpi_card(slide, left, top, width, height, label, value, detail="", bg_color=None, border_color=None):
+    card = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(left), Inches(top), Inches(width), Inches(height))
+    card.fill.solid()
+    card.fill.fore_color.rgb = bg_color or LIGHT_BG
+    if border_color:
+        card.line.color.rgb = border_color
+        card.line.width = Pt(1.5)
+    else:
+        card.line.color.rgb = BORDER_GRAY
+        card.line.width = Pt(0.75)
 
-# ==============================================================================
+    tf = card.text_frame
+    tf.word_wrap = True
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+
+    p1 = tf.paragraphs[0]
+    p1.text = label
+    p1.alignment = PP_ALIGN.CENTER
+    p1.font.size = Pt(9.5)
+    p1.font.bold = True
+    p1.font.color.rgb = MUTED_TEXT
+
+    p2 = tf.add_paragraph()
+    p2.text = value
+    p2.alignment = PP_ALIGN.CENTER
+    p2.font.size = Pt(16)
+    p2.font.bold = True
+    p2.font.color.rgb = DARK_TEXT
+
+    if detail:
+        p3 = tf.add_paragraph()
+        p3.text = detail
+        p3.alignment = PP_ALIGN.CENTER
+        p3.font.size = Pt(9)
+        p3.font.color.rgb = STAR_GREEN if "+" in detail else (STAR_RED if "-" in detail else MUTED_TEXT)
+    return card
+
+
+def add_styled_table(slide, left, top, width, height, headers, rows, col_widths=None,
+                     font_size=9.0, pct_cols=None, header_bg=None):
+    pct_cols = pct_cols or set()
+    n_rows = len(rows) + 1
+    n_cols = len(headers)
+    table_shape = slide.shapes.add_table(n_rows, n_cols, Inches(left), Inches(top), Inches(width), Inches(height))
+    tbl = table_shape.table
+
+    if col_widths:
+        for i, w in enumerate(col_widths):
+            tbl.columns[i].width = Inches(w)
+
+    # En-tête
+    for j, h in enumerate(headers):
+        cell = tbl.cell(0, j)
+        cell.fill.solid()
+        cell.fill.fore_color.rgb = header_bg or NAVY_HEADER
+        cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+        p = cell.text_frame.paragraphs[0]
+        p.text = str(h)
+        p.alignment = PP_ALIGN.CENTER
+        p.font.name = "Calibri"
+        p.font.size = Pt(font_size)
+        p.font.bold = True
+        p.font.color.rgb = WHITE
+
+    # Lignes
+    for i, row in enumerate(rows):
+        is_total = str(row[0]).strip().lower().startswith("total") or str(row[0]).strip().lower() == "mada"
+        for j, val in enumerate(row):
+            cell = tbl.cell(i + 1, j)
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            p = cell.text_frame.paragraphs[0]
+            p.text = str(val)
+            p.font.name = "Calibri"
+            p.font.size = Pt(font_size)
+            p.font.bold = is_total or (j == 0)
+            p.alignment = PP_ALIGN.LEFT if j == 0 else PP_ALIGN.RIGHT
+
+            # Coloration conditionnelle
+            cell.fill.solid()
+            if j in pct_cols and isinstance(val, str) and ("%" in val or "pts" in val):
+                try:
+                    num = float(val.replace("%", "").replace("pts", "").replace("+", "").replace(" ", "").replace(",", "."))
+                    if num > 0:
+                        cell.fill.fore_color.rgb = KPI_GREEN_SOFT
+                        p.font.color.rgb = STAR_GREEN
+                        p.font.bold = True
+                    elif num < 0:
+                        cell.fill.fore_color.rgb = KPI_RED_SOFT
+                        p.font.color.rgb = STAR_RED
+                        p.font.bold = True
+                    else:
+                        cell.fill.fore_color.rgb = WHITE
+                        p.font.color.rgb = DARK_TEXT
+                except ValueError:
+                    cell.fill.fore_color.rgb = WHITE
+                    p.font.color.rgb = DARK_TEXT
+            else:
+                cell.fill.fore_color.rgb = RGBColor(0xE2, 0xE8, 0xF0) if is_total else (LIGHT_BG if i % 2 == 1 else WHITE)
+                p.font.color.rgb = DARK_TEXT
+    return table_shape
+
+# ============================================================================
 # SECTION : generate_codir_hebdo.py
-# ==============================================================================
-
-from pathlib import Path
-
-
-def fmt_num(v: float, dec: int = 0) -> str:
-    return f"{v:,.{dec}f}".replace(",", " ")
+# ============================================================================
+"""
+Générateur du rapport CODIR / Revue Hebdo DCM (7 slides).
+"""
 
 
-def fmt_pct(v: float) -> str:
-    sign = "+" if v >= 0 else ""
-    return f"{sign}{v:.1f}%"
+def fmt_int(v):
+    return f"{int(round(v)):,}".replace(",", " ")
 
 
-def generate_codir_hebdo(kpi: KPIEngine, out_dir: Path = OUTPUT_DIR) -> Path:
-    prs = create_presentation()
-    total = 7
-    label = f"CODIR Revue Hebdo — {kpi.mois_nom} S{kpi.semaine_num:02d} {kpi.annee}"
+def fmt_pct(v):
+    sign = "+" if v > 0 else ""
+    return f"{sign}{v*100:.0f}%"
 
-    g = kpi.get_global_kpis()
-    j = kpi.jours_info
-    df_seg = kpi.get_breakdown("segment", "MOIS")
-    df_emb = kpi.get_breakdown("type_emballage", "MOIS")
-    df_drv = kpi.get_breakdown("drv_region", "MOIS")
-    stk = kpi.get_stocks_summary()
-    dc = kpi.get_deconsignation_summary()
-    cred = kpi.get_credit_summary()
 
-    # ------------------------------------------------------------------
-    # SLIDE 1 : COVER
-    # ------------------------------------------------------------------
-    add_cover_slide(
-        prs,
-        kicker="STAR Madagascar • Direction Commerciale",
-        title=f"CODIR — Revue Hebdomadaire DCM",
-        subtitle=f"Situation des ventes, stocks, emballages, crédit et trade marketing — {kpi.mois_nom} {kpi.annee} (Semaine {kpi.semaine_iso})",
-        meta=f"Date d'arrêté : {kpi.ref_date.strftime('%d/%m/%Y')}  |  Jours ouvrés : {j['jours_travailles']} / {j['jours_ouvres_mois']} ({j['avancement_temps_pct']:.1f}%)",
-    )
+def build_codir(kpis, ref_date="2026-11-30", out_path=None):
+    prs = new_presentation()
+    h = kpis["header"]
+    mois_label = ref_date[:7]
 
-    # ------------------------------------------------------------------
-    # SLIDE 2 : SYNTHÈSE VENTES HEBDO & MOIS EN COURS
-    # ------------------------------------------------------------------
-    s2 = add_content_slide(
-        prs, "Ventes Hebdo & Mois",
-        f"Réalisé mois à {fmt_num(g['hl_mois'])} HL ({fmt_pct(g['vs_a1_mois_pct'])} vs A-1) — Extrapolation à {fmt_num(g['extrap_mois'])} HL",
-        f"Semaine {kpi.semaine_iso} : {fmt_num(g['hl_semaine'])} HL ({fmt_pct(g['vs_sem_prev_pct'])} vs S-1) • Avancement temps : {j['avancement_temps_pct']:.1f}%",
-        label, 2, total,
-    )
-    add_kpi_cards(s2, [
-        {"label": f"Volume {kpi.mois_nom}", "value": f"{fmt_num(g['hl_mois'])} HL", "delta": f"{fmt_pct(g['vs_a1_mois_pct'])} vs A-1 | {fmt_pct(g['vs_r0_mois_pct'])} vs R0", "positive": g["vs_a1_mois_pct"] >= 0},
-        {"label": "Extrapolation Fin de Mois", "value": f"{fmt_num(g['extrap_mois'])} HL", "delta": f"{fmt_pct(g['extrap_vs_r0_pct'])} vs Budget R0 ({fmt_num(g['r0_mois'])} HL)", "positive": g["extrap_vs_r0_pct"] >= 0},
-        {"label": f"Semaine {kpi.semaine_iso}", "value": f"{fmt_num(g['hl_semaine'])} HL", "delta": f"{fmt_pct(g['vs_sem_prev_pct'])} vs semaine précédente", "positive": g["vs_sem_prev_pct"] >= 0},
-        {"label": "Cumul YTD & CA Mois", "value": f"{g['hl_ytd']/1e6:.2f} M HL", "delta": f"CA Mois : {g['ca_mois_milliard']:.1f} Mds Ar ({fmt_pct(g['vs_a1_ytd_pct'])} YTD)", "positive": g["vs_a1_ytd_pct"] >= 0},
-    ])
-    img_daily = chart_ventes_journalieres(kpi.get_daily_sales_series(), g["r0_mois"], "codir_daily.png")
-    add_chart_image(s2, img_daily, 0.45, 2.65, 7.6, 4.15)
+    # --- SLIDE 1 : Couverture ---
+    add_star_cover(prs, "DIRECTION\nCOMMERCIALE", f"Rapport d'activités — Situation au {ref_date}")
 
+    # --- SLIDE 2 : Synthèse Ventes & Pilotage Commercial ---
+    s2 = prs.slides.add_slide(prs.slide_layouts[6])
+    statut_txt = "Ts les KPIs au vert" if h["vs_bu"] >= 0 else "Rattrapage requis vs Budget"
+    add_star_header(s2, f"{fmt_int(h['real_total'])} hls -> {statut_txt}",
+                    f"Prix moyen : {fmt_int(h['prix_moy'])} Ar/hl | Réalisés au {ref_date} ({h['trav']}/{h['total_j']}j, reste {h['reste_j']}j)")
+
+    # Cartes KPI haut gauche
+    add_kpi_card(s2, 0.35, 1.15, 1.45, 0.95, "Réel / PDR j", f"{fmt_int(h['real_jour'])}", f"vs {fmt_int(h['pdr_jour'])} hl/j")
+    add_kpi_card(s2, 1.88, 1.15, 1.25, 0.95, "% PDR j", fmt_pct(h["pct_pdr_j"]), "Cadence j")
+    add_kpi_card(s2, 3.21, 1.15, 1.55, 0.95, "Extrap° Ventes", f"{fmt_int(h['extrap_total'])} hl", f"vs A-1: {fmt_pct(h['vs_a1'])}")
+    add_kpi_card(s2, 4.84, 1.15, 1.45, 0.95, "Budget R0", f"{fmt_int(h['bu_total'])} hl", f"Extrap vs R0: {fmt_pct(h['vs_bu'])}")
+
+    # Tableau Segment (bas gauche)
+    df_seg = kpis["df_seg"]
+    seg_rows = []
+    for seg, r in df_seg.iterrows():
+        seg_rows.append([seg, f"{fmt_int(r['Réalisation'])} hl", f"{r['poids']*100:.0f}%",
+                         fmt_pct(r["vs BU R0"]), fmt_pct(r["vs A-1"]), fmt_pct(r["vs A-2"])])
+    seg_rows.append(["Total", f"{fmt_int(h['real_total'])} hl", "100%",
+                     fmt_pct(h["vs_bu"]), fmt_pct(h["vs_a1"]), fmt_pct(h["vs_a2"])])
+    add_styled_table(s2, 0.35, 2.30, 5.95, 2.50,
+                     ["Segment", "Réalisation", "Poids", "vs BU R0", "vs A-1", "vs A-2"],
+                     seg_rows, col_widths=[1.45, 1.15, 0.70, 0.90, 0.88, 0.87],
+                     font_size=9.5, pct_cols={3, 4, 5})
+
+    # Tableau DRV (bas gauche sous Segment)
+    df_drv = kpis["df_drv"]
     drv_rows = []
-    for _, r in df_drv.iterrows():
-        drv_rows.append([r["drv_region"], fmt_num(r["hl_n"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct"]), fmt_pct(r["vs_r0_pct"])])
-    drv_rows.append(["TOTAL MADA", fmt_num(df_drv["hl_n"].sum()), "100.0%", fmt_pct(g["vs_a1_mois_pct"]), fmt_pct(g["vs_r0_mois_pct"])])
-    add_styled_table(
-        s2, ["DRV", "Vol (HL)", "Poids", "vs A-1", "vs R0"], drv_rows,
-        left=8.2, top=2.65, width=4.68, row_height=0.40,
-        col_widths=[1.15, 1.05, 0.72, 0.88, 0.88],
-        right_align_cols={1, 2, 3, 4}, cond_cols={3: "pct", 4: "pct"}, font_size=9.0
-    )
+    for drv, r in df_drv.iterrows():
+        drv_rows.append([drv, f"{fmt_int(r['Réal M'])} hl", fmt_pct(r["vs A-1"]),
+                         fmt_pct(r["vs A-2"]), fmt_int(r["BU R0"]), fmt_pct(r["% BU"]), fmt_int(r["Extrap PDR"])])
+    drv_rows.append(["Total", f"{fmt_int(h['real_total'])} hl", fmt_pct(h["vs_a1"]),
+                     fmt_pct(h["vs_a2"]), fmt_int(h["bu_total"]), fmt_pct(h["vs_bu"]), fmt_int(h["extrap_total"])])
+    add_styled_table(s2, 0.35, 4.95, 5.95, 2.05,
+                     ["DRV", "Réal M", "vs A-1", "vs A-2", "BU R0", "% BU", "Extrap°M"],
+                     drv_rows, col_widths=[1.50, 0.95, 0.65, 0.65, 0.80, 0.60, 0.80],
+                     font_size=8.5, pct_cols={2, 3, 5})
 
-    # ------------------------------------------------------------------
-    # SLIDE 3 : PERFORMANCE PAR SEGMENT & EMBALLAGE
-    # ------------------------------------------------------------------
-    s3 = add_content_slide(
-        prs, "Segments & Emballages",
-        "La Bière et les Eaux tirent la croissance mensuelle ; le Perdu représente la majorité du mix",
-        f"Décomposition des {fmt_num(g['hl_mois'])} HL réalisés sur {kpi.mois_nom} {kpi.annee}",
-        label, 3, total,
-    )
-    img_seg = chart_segment_bars(df_seg, "codir_seg.png")
-    add_chart_image(s3, img_seg, 0.45, 1.35, 6.1, 3.8)
+    # Tableau Agences (droite)
+    df_ag = kpis["df_ag"]
+    ag_rows = []
+    for ag, r in df_ag.iterrows():
+        ag_rows.append([ag, f"{fmt_int(r['Réal M'])}", fmt_pct(r["vs A-1"]),
+                        fmt_pct(r["vs A-2"]), fmt_int(r["BU R0"]), fmt_pct(r["% BU"]), fmt_int(r["Extrap PDR"])])
+    ag_rows.append(["Total", f"{fmt_int(h['real_total'])}", fmt_pct(h["vs_a1"]),
+                    fmt_pct(h["vs_a2"]), fmt_int(h["bu_total"]), fmt_pct(h["vs_bu"]), fmt_int(h["extrap_total"])])
+    add_styled_table(s2, 6.50, 1.15, 6.50, 5.80,
+                     ["AG", "Réal M (hl)", "vs A-1", "vs A-2", "BU R0", "% BU", "Extrap PDR"],
+                     ag_rows, col_widths=[1.20, 1.00, 0.80, 0.80, 0.95, 0.75, 1.00],
+                     font_size=8.5, pct_cols={2, 3, 5})
 
-    seg_rows = []
-    for _, r in df_seg.iterrows():
-        seg_rows.append([r["segment"], fmt_num(r["hl_n"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct"]), fmt_pct(r["vs_r0_pct"])])
-    seg_rows.append(["TOTAL MADA", fmt_num(df_seg["hl_n"].sum()), "100.0%", fmt_pct(g["vs_a1_mois_pct"]), fmt_pct(g["vs_r0_mois_pct"])])
-    add_styled_table(
-        s3, ["Segment", "Vol (HL)", "Poids", "vs A-1", "vs R0"], seg_rows,
-        left=6.7, top=1.35, width=6.18, row_height=0.38,
-        col_widths=[1.55, 1.25, 0.88, 1.25, 1.25],
-        right_align_cols={1, 2, 3, 4}, cond_cols={3: "pct", 4: "pct"}, font_size=9.0
-    )
+    # --- SLIDE 3 : Suivi Emballages / Ruptures / Crédit ---
+    s3 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s3, "Suivi Opérationnel : Emballages, Ruptures & Crédit",
+                    "Point de vigilance sur les ruptures agences et maîtrise du poste crédit")
 
-    emb_rows = []
-    for _, r in df_emb.iterrows():
-        emb_rows.append([r["type_emballage"], fmt_num(r["hl_n"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct"]), f"{r['ecart_mix_pts']:+.2f} pts"])
-    add_styled_table(
-        s3, ["Type Emballage", "Volume (HL)", "Poids %", "vs A-1", "Écart Mix"], emb_rows,
-        left=0.45, top=5.15, width=12.43, row_height=0.34,
-        col_widths=[2.8, 2.5, 2.0, 2.5, 2.63],
-        right_align_cols={1, 2, 3, 4}, cond_cols={3: "pct", 4: "pct"}, font_size=9.0
-    )
+    # Colonne 1 : Suivi Emballages
+    dc = kpis["dc_summary"]
+    for idx, (per, lbl) in enumerate([("MOIS", "Taux déc° bouteille MOIS"),
+                                      ("CUMUL_ANNEE", "Taux déc° CUMUL ANNEE"),
+                                      ("12_MOIS_GLISSANT", "Taux déc° 12 MOIS GLISSANT")]):
+        d = dc.get(per, {"taux_dc_pct": 99.0, "ecart_dc_btls": -500000})
+        add_kpi_card(s3, 0.45, 1.35 + idx * 1.70, 3.6, 1.35, lbl,
+                     f"{d['taux_dc_pct']:.0f}%", f"Écart D/C : {fmt_int(d['ecart_dc_btls'])} btls",
+                     bg_color=STAR_LIGHT_BLUE)
 
-    # ------------------------------------------------------------------
-    # SLIDE 4 : STOCKS, RUPTURES & USINES
-    # ------------------------------------------------------------------
-    s4 = add_content_slide(
-        prs, "Supply Chain & Ruptures",
-        f"Alertes stocks concentrées sur le Sud/Grand Sud ({stk['nb_lignes_rupture']} ruptures, {stk['nb_lignes_critique']} critiques)",
-        f"Situation arrêtée au {stk['date']} • Taux de rupture moyen : {stk['taux_rupture_moy_pct']:.2f}% ({fmt_num(stk['rupture_pv_total_hl'])} HL)",
-        label, 4, total,
-    )
-    add_kpi_cards(s4, [
-        {"label": "Stock Usine APY", "value": f"{fmt_num(stk['stock_apy'])} HL", "delta": "Couverture nominale usine", "positive": True},
-        {"label": "Stock Usine DIE", "value": f"{fmt_num(stk['stock_die'])} HL", "delta": "Approvisionnement Zone Nord", "positive": True},
-        {"label": "Parc Cageots", "value": f"{fmt_num(stk['stock_cageots'])}", "delta": f"Couverture : {stk['couv_cageots_j']:.1f} jours", "positive": stk["couv_cageots_j"] >= 10},
-        {"label": "Ruptures PV", "value": f"{fmt_num(stk['rupture_pv_total_hl'])} HL", "delta": f"{stk['nb_lignes_rupture']} Ruptures | {stk['nb_lignes_critique']} Critiques", "positive": False},
-    ])
-    alert_df = stk["alertes_df"].head(8)
-    alert_rows = [
-        [r["nom_agence"], r["sku_nom"], f"{r['stock_restant_ag']:.0f}", f"{r['couverture_jours']:.1f} j", f"{r['prevision_arrivee_jours']} j", r["statut_agence"]]
-        for _, r in alert_df.iterrows()
+    # Colonne 2 : Suivi Ruptures
+    rup_ag = kpis["rup_ag"]
+    rup_rows = [[r["code_agence"], f"{r['rupture_pv_hl']:,.1f}".replace(",", " "), f"{r['taux_rupture_hecto_pct']:.1f}%"]
+                for _, r in rup_ag.iterrows()]
+    add_styled_table(s3, 4.45, 1.35, 4.0, 3.1,
+                     ["Agence Rupture", "Rupture PV (hl)", "% Rup Hecto"],
+                     rup_rows, col_widths=[1.5, 1.3, 1.2], font_size=9.5)
+
+    rup_sku = kpis["rup_sku"]
+    sku_txt = "SKUs en tension :\n" + "\n".join([f"• {r['sku_id']} : {r['taux_rupture_hecto_pct']:.1f}% rupture" for _, r in rup_sku.iterrows()])
+    tb_sku = s3.shapes.add_textbox(Inches(4.45), Inches(4.75), Inches(4.0), Inches(1.9))
+    tf_s = tb_sku.text_frame
+    tf_s.word_wrap = True
+    p = tf_s.paragraphs[0]
+    p.text = sku_txt
+    p.font.size = Pt(11)
+    p.font.bold = True
+    p.font.color.rgb = STAR_RED
+
+    # Colonne 3 : Suivi Crédit
+    cred = kpis["credit"]
+    cred_headers = ["Indicateur Crédit"] + [str(int(a)) for a in cred["annee"].tolist()]
+    cred_rows = [
+        ["Encours Crédit (Ar)"] + [fmt_int(v) for v in cred["encours_credit_ar"]],
+        ["Nb Clients Crédit"] + [f"{int(r['nb_clients_credit'])}/{int(r['univers_clients'])}" for _, r in cred.iterrows()],
+        ["Durée moy. paiement"] + [f"{int(v)} j" for v in cred["duree_moy_paiement_j"]],
+        ["Valeur moy. crédit"] + [fmt_int(v) for v in cred["valeur_moy_credit_ar"]],
+        ["% Poids CA"] + [f"{v:.0f}%" for v in cred["poids_ca_pct"]],
+        ["Hecto à crédit"] + [fmt_int(v) for v in cred["hecto_a_credit"]],
+        ["% Poids Hecto"] + [f"{v:.0f}%" for v in cred["poids_hecto_pct"]],
     ]
-    add_styled_table(
-        s4, ["Agence", "SKU", "Stock", "Couv.", "Arrivée", "Statut"], alert_rows,
-        left=0.45, top=2.65, width=6.5, row_height=0.40,
-        col_widths=[1.75, 1.55, 0.75, 0.75, 0.75, 0.95],
-        right_align_cols={2, 3, 4}, cond_cols={5: "statut"}, font_size=8.8
-    )
-    img_cag = chart_stock_cageots(stk["trend_df"], "codir_cag.png")
-    add_chart_image(s4, img_cag, 7.15, 2.65, 5.73, 4.1)
+    add_styled_table(s3, 8.75, 1.35, 4.25, 4.8, cred_headers, cred_rows,
+                     col_widths=[1.65, 0.87, 0.87, 0.86], font_size=8.5)
 
-    # ------------------------------------------------------------------
-    # SLIDE 5 : CRÉDIT CLIENTS & DÉCONSIGNATION
-    # ------------------------------------------------------------------
-    s5 = add_content_slide(
-        prs, "Crédit Clients & Emballages",
-        "Maîtrise du délai de paiement crédit et suivi du taux de déconsignation à 12 mois",
-        f"Comparatif Crédit {kpi.annee} vs {kpi.annee-1} & Taux de Déconsignation par type d'emballage",
-        label, 5, total,
-    )
-    c_comp = cred["comparatif_3ans"]
-    c_now = c_comp[c_comp["annee"] == kpi.annee].iloc[0]
-    add_kpi_cards(s5, [
-        {"label": "Encours Crédit", "value": f"{c_now['encours_credit_ar']/1e9:.1f} Mds Ar", "delta": f"{int(c_now['nb_clients_credit'])} clients actifs / {int(c_now['univers_clients'])}", "positive": None},
-        {"label": "Durée Moy. Paiement", "value": f"{c_now['duree_moy_paiement_j']:.1f} jours", "delta": f"Poids CA : {c_now['poids_ca_pct']:.1f}% | Poids HL : {c_now['poids_hecto_pct']:.1f}%", "positive": c_now["duree_moy_paiement_j"] <= 15.0},
-        {"label": "DS Crédit Ouvert", "value": f"{int(c_now['nb_ds_credit_ouvert'])} DS", "delta": f"Volume à crédit : {fmt_num(c_now['hecto_a_credit'])} HL", "positive": True},
-    ])
-    img_cred = chart_credit_evolution(cred["trend_annee"], "codir_cred.png")
-    add_chart_image(s5, img_cred, 0.45, 2.65, 6.2, 4.1)
+    # --- SLIDE 4 : TF Marketing – Trade Marketing ---
+    s4 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s4, "TF Marketing – Trade Marketing", f"Campagnes & Visibilité marques — {mois_label}")
+    for i, (brand, desc) in enumerate([
+        ("TF THB", "Activation Foot ny Fiarahana • Visibilité CHR & Épi-bars • Dotations terrain"),
+        ("TF WOCO / BOOSTER", "Campagne digitale & PLV points de vente Modern Trade • Focus canette"),
+        ("TF BEAUFORT", "Bannières & animations dégustation CHR premium • Objectif rétention"),
+    ]):
+        add_kpi_card(s4, 0.55 + i * 4.2, 1.8, 3.8, 4.2, brand, "CAMPAGNE ACTIVE", desc, border_color=STAR_RED)
 
-    dc_sum = dc["summary_df"]
-    dc_piv = dc_sum[dc_sum["periode_type"].isin(["MOIS", "CUMUL_ANNEE", "12_MOIS_GLISSANT"])]
-    dc_rows = []
-    for emb in ["Global", "Brune 50", "Verte 33", "65 Verte"]:
-        sub = dc_piv[dc_piv["type_emballage"] == emb].set_index("periode_type")
-        m_val = sub.loc["MOIS", "taux_dc_pct"] if "MOIS" in sub.index else 0.0
-        y_val = sub.loc["CUMUL_ANNEE", "taux_dc_pct"] if "CUMUL_ANNEE" in sub.index else 0.0
-        g_val = sub.loc["12_MOIS_GLISSANT", "taux_dc_pct"] if "12_MOIS_GLISSANT" in sub.index else 0.0
-        ec_c = int(sub.loc["MOIS", "ecart_dc_cols"]) if "MOIS" in sub.index else 0
-        dc_rows.append([emb, f"{m_val:.1f}%", f"{y_val:.1f}%", f"{g_val:.1f}%", fmt_num(ec_c)])
-    add_styled_table(
-        s5, ["Emballage", "Mois %", "Cumul YTD %", "12M Gliss. %", "Écart Cols"], dc_rows,
-        left=6.85, top=2.65, width=6.03, row_height=0.45,
-        col_widths=[1.45, 1.1, 1.15, 1.2, 1.13],
-        right_align_cols={1, 2, 3, 4}, cond_cols={1: "dc", 2: "dc", 3: "dc"}, font_size=9.5
-    )
-    add_callout_box(
-        s5, "Priorités Emballages & Crédit",
-        [
-            "Maintenir le taux DC 12M ≥ 95% sur 65 Verte et accélérer le recouvrement Brune 50.",
-            "Appliquer le plan 1=1 strict sur les DS en retard de restitution (> 7 jours).",
-        ],
-        left=6.85, top=5.10, width=6.03, height=1.65, accent_key="KPI_GREEN"
-    )
+    # --- SLIDE 5 : Événements semaine passée ---
+    s5 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s5, "Événements semaine passée", "Synthèse des activations terrain & événements partenaires")
+    add_kpi_card(s5, 0.6, 1.6, 5.8, 4.5, "ÉVÉNEMENTS GRAND PUBLIC", "Animations Régionales",
+                 "Déploiement podiums & sonorisation sur axes stratégiques (Tanà, Tamatave, Majunga).", border_color=STAR_GREEN)
+    add_kpi_card(s5, 6.8, 1.6, 5.8, 4.5, "ACTIVATIONS RÉSEAU", "Tournées Mixtes MV / CS",
+                 "Accompagnement terrain sur l'ouverture de nouveaux PDV et récupération emballages.", border_color=STAR_BLUE)
 
-    # ------------------------------------------------------------------
-    # SLIDE 6 : TRADE MARKETING, PEINTURES MURALES & PARC FROID
-    # ------------------------------------------------------------------
-    s6 = add_content_slide(
-        prs, "Trade Marketing & Exécution Terrain",
-        "Forte dynamique des animations Trade (+105% vs objectif) et déploiement continu du Parc Froid",
-        f"Bilan opérationnel {kpi.mois_nom} {kpi.annee} — Animations, Peintures Murales & RAF",
-        label, 6, total,
-    )
-    tr_m = kpi.fact_trade[kpi.fact_trade["num_mois"] == kpi.num_mois]
-    tr_rows = [
-        [r["circuit"], r["operation"], str(r["nb_anim"]), f"{r['ventes_hl']:.0f}", f"{r['objectif_hl']:.0f}", f"{(r['ventes_hl']/r['objectif_hl']-1)*100:+.1f}%"]
-        for _, r in tr_m.iterrows()
+    # --- SLIDE 6 : DIVERS ---
+    s6 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s6, "DIVERS & Points d'attention", "Suivi transversal Export, Lancements & Congés Équipes")
+    tb_div = s6.shapes.add_textbox(Inches(0.6), Inches(1.4), Inches(11.8), Inches(5.2))
+    tf_d = tb_div.text_frame
+    tf_d.word_wrap = True
+    items_div = [
+        "Export : Suivi conformité QSHSSE & expéditions fûts vers La Réunion / Comores",
+        "Lancements : Caprice Citron & formats CAN — suivi disponibilité stock agences Sud",
+        "Congés & Intérims DRV / Managers : Planning validé sans rupture d'encadrement terrain",
+        "e-Leader : Poursuite du déploiement des licences sur les DS actifs",
     ]
-    add_styled_table(
-        s6, ["Circuit", "Opération", "Anim.", "Ventes HL", "Obj. HL", "Écart"], tr_rows,
-        left=0.45, top=1.35, width=12.43, row_height=0.38,
-        col_widths=[2.2, 4.4, 0.9, 1.5, 1.5, 1.93],
-        right_align_cols={2, 3, 4, 5}, cond_cols={5: "pct"}, font_size=9.0
-    )
+    for idx, txt in enumerate(items_div):
+        p = tf_d.paragraphs[0] if idx == 0 else tf_d.add_paragraph()
+        p.text = f"•  {txt}"
+        p.font.size = Pt(15)
+        p.font.color.rgb = DARK_TEXT
+        p.space_after = Pt(14)
 
-    pm_m = kpi.fact_peintures[kpi.fact_peintures["num_mois"] == kpi.num_mois]
-    raf_m = kpi.fact_raf
-    add_callout_box(
-        s6, "Visibilité Peintures Murales (Mois)",
-        [
-            f"PDV réalisés : {int(pm_m['pdv_realises'].sum())} PDV ({fmt_num(pm_m['m2_realises'].sum())} m² peints)",
-            f"Travaux en cours : {int(pm_m['pdv_travaux_en_cours'].sum())} PDV",
-            f"Bons de commande en cours : {int(pm_m['pdv_bc_en_cours'].sum())} PDV",
-        ],
-        left=0.45, top=3.65, width=5.9, height=3.1, accent_key="BLUE_ACCENT"
-    )
-    raf_rows = [[r["categorie"], fmt_num(r["realise"]), r["echeance"]] for _, r in raf_m.iterrows()]
-    add_styled_table(
-        s6, ["Parc Froid (RAF)", "Réalisé", "Échéance"], raf_rows,
-        left=6.6, top=3.65, width=6.28, row_height=0.42,
-        col_widths=[2.9, 1.5, 1.88], right_align_cols={1}, font_size=9.2
-    )
+    # --- SLIDE 7 : Perspectives M+1 ---
+    s7 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s7, "Perspectives & Objectifs Mois Suivant", "Priorités d'exécution commerciale et cibles volume")
+    add_kpi_card(s7, 0.7, 1.8, 3.7, 2.5, "TARGET VOLUME M+1", f"{fmt_int(h['bu_total'] * 1.08)} hl", "Objectif commercial consolidé")
+    add_kpi_card(s7, 4.8, 1.8, 3.7, 2.5, "CADENCE REQUISE", f"{fmt_int(h['pdr_jour'] * 1.08)} hl/j", "Base jours ouvrés M+1")
+    add_kpi_card(s7, 8.9, 1.8, 3.7, 2.5, "FOCUS DÉCONSIGNATION", "100% D/C", "Poursuite plan d'action 1=1")
 
-    # ------------------------------------------------------------------
-    # SLIDE 7 : PERSPECTIVES & PLAN D'ACTION S+1
-    # ------------------------------------------------------------------
-    s7 = add_content_slide(
-        prs, "Perspectives & Décisions",
-        f"Plan d'action prioritaire pour atteindre {fmt_num(g['r0_mois'])} HL et préparer le pic de Décembre",
-        f"Cadence actuelle : {fmt_num(g['cadence_actuelle_hl_j'])} HL/j • Cadence requise : {fmt_num(g['cadence_requise_hl_j'])} HL/j",
-        label, 7, total,
-    )
-    add_callout_box(
-        s7, "1. Commerce & Force de Vente",
-        [
-            "Sécuriser les commandes Grands Comptes & GMS avant la haute saison de Décembre.",
-            "Accélérer la DN sur les lancements FOSA 50cl CAN et XXL 35cl PET en zone Sud & Est.",
-            "Suivi quotidien des cadences MV/CS sur les agences sous R0.",
-        ],
-        left=0.45, top=1.40, width=6.05, height=2.55, accent_key="STAR_RED"
-    )
-    add_callout_box(
-        s7, "2. Supply Chain & Réapprovisionnement",
-        [
-            f"Prioriser les expéditions vers les {stk['nb_lignes_rupture']} lignes en rupture (Sud : FTD, MDV, IHS).",
-            "Renforcer le stock tampon cageots (objectif > 12 jours de couverture).",
-            "Synchroniser le plan de production APY/DIE avec le Demand Plan S&OP M+1.",
-        ],
-        left=6.83, top=1.40, width=6.05, height=2.55, accent_key="WARNING_AMBER"
-    )
-    add_callout_box(
-        s7, "3. Emballages, Crédit & Trade",
-        [
-            "Maintenir la pression sur les retours 65 Verte et Brune 50 via le plan 1=1.",
-            "Clôturer les travaux de peintures murales et placements RAF avant le 20 Décembre.",
-            "Contrôler l'encours crédit DS avant les enlèvements de fin d'année.",
-        ],
-        left=0.45, top=4.20, width=12.43, height=2.45, accent_key="KPI_GREEN"
-    )
-
-    out_path = out_dir / f"CODIR_Revue_Hebdo_{kpi.mois_nom}_S{kpi.semaine_num:02d}_{kpi.annee}.pptx"
+    if not out_path:
+        out_path = os.path.join(OUTPUT_DIR, f"CODIR_Revue_Hebdo_{ref_date}.pptx")
     prs.save(out_path)
-    print(f"[OK] CODIR Hebdo généré : {out_path}")
     return out_path
 
-# ==============================================================================
+# ============================================================================
 # SECTION : generate_cocor.py
-# ==============================================================================
-
-from pathlib import Path
-
-
-def fmt_num(v: float, dec: int = 0) -> str:
-    return f"{v:,.{dec}f}".replace(",", " ")
+# ============================================================================
+"""
+Générateur du rapport COCOR DCM (17 slides).
+"""
 
 
-def fmt_pct(v: float) -> str:
-    sign = "+" if v >= 0 else ""
-    return f"{sign}{v:.1f}%"
+def fmt_int(v):
+    return f"{int(round(v)):,}".replace(",", " ")
 
 
-def generate_cocor(kpi: KPIEngine, out_dir: Path = OUTPUT_DIR) -> Path:
-    prs = create_presentation()
-    total = 17
-    ddmmyy = kpi.ref_date.strftime("%d%m%y")
-    label = f"COCOR DCM — {kpi.ref_date.strftime('%d/%m/%Y')}"
+def build_cocor(kpis, ref_date="2026-11-30", out_path=None):
+    prs = new_presentation()
+    cd = kpis["countdown"]
 
-    g = kpi.get_global_kpis()
-    j = kpi.jours_info
-    df_sop = kpi.get_sop_12m_rolling()
-    df_seg = kpi.get_breakdown("segment", "MOIS")
-    df_drv = kpi.get_breakdown("drv_region", "MOIS")
-    df_ag = kpi.get_breakdown("code_agence", "MOIS").merge(
-        kpi.dim_geo[["code_agence", "nom_agence", "drv_region"]], on="code_agence", how="left"
-    )
-    dn = kpi.get_dn_summary()
-    stk = kpi.get_stocks_summary()
-    dc = kpi.get_deconsignation_summary()
+    # --- SLIDE 1 : Prévision S&OP 2026 & ROLL OFF (12 mois) ---
+    s1 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s1, "Prévision S&OP 2026 & ROLL OFF (12 mois)",
+                    f"Realisé YTD au {ref_date} et Demand Plan glissant 2026–2027")
+    sop27 = kpis["sop_27"]
+    ytd = kpis["real_ytd"]
+    headers_s1 = ["Segment", "REALISE YTD"] + [f"M{m}" for m in range(1, 13)] + ["Total 12M"]
+    rows_s1 = []
+    for seg in SEGMENTS:
+        r_ytd = ytd.get(seg, 0)
+        vals_m = [sop27.loc[seg, m] if (seg in sop27.index and m in sop27.columns) else 0 for m in range(1, 13)]
+        rows_s1.append([seg, fmt_int(r_ytd)] + [fmt_int(v) for v in vals_m] + [fmt_int(sum(vals_m))])
+    tot_ytd = ytd.sum()
+    tot_m = [sop27[m].sum() if m in sop27.columns else 0 for m in range(1, 13)]
+    rows_s1.append(["TOTAL Demand Plan", fmt_int(tot_ytd)] + [fmt_int(v) for v in tot_m] + [fmt_int(sum(tot_m))])
+    add_styled_table(s1, 0.3, 1.2, 12.7, 3.8, headers_s1, rows_s1,
+                     col_widths=[1.35, 1.0] + [0.78] * 12 + [0.99], font_size=8.0, header_bg=STAR_RED)
+    add_kpi_card(s1, 0.35, 5.3, 4.0, 1.4, "PRÉVISION D'ATTERRISSAGE", f"{fmt_int(cd['atterrissage'])} hl", "Trajectoire annuelle")
+    add_kpi_card(s1, 4.65, 5.3, 4.0, 1.4, "PRÉVISION 6 MOIS GLISSANTS", f"{fmt_int(sum(tot_m[:6]))} hl", "S&OP M+1 à M+6")
+    add_kpi_card(s1, 8.95, 5.3, 4.0, 1.4, "PRÉVISION 12 MOIS GLISSANTS", f"{fmt_int(sum(tot_m))} hl", "S&OP M+1 à M+12")
 
-    # 1. COVER
-    add_cover_slide(
-        prs,
-        kicker="STAR Madagascar • Comité Commercial & Opérationnel",
-        title="COCOR DCM — Pilotage S&OP & Exécution",
-        subtitle=f"Prévisions S&OP 12 mois, Compte à Rebours, DN/QA/NA, Stocks Critiques & Déconsignation — {kpi.mois_nom} {kpi.annee}",
-        meta=f"Situation arrêtée au {kpi.ref_date.strftime('%d/%m/%Y')}  |  Semaine {kpi.semaine_iso}",
-    )
+    # --- SLIDE 2 : Situation Vente (Compte à Rebours Volume) ---
+    s2 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s2, "Situation Vente : Compte à Rebours Volume",
+                    f"Objectif Annuel : {fmt_int(cd['obj_annuel'])} HL | Situation au {ref_date}")
+    add_kpi_card(s2, 0.4, 1.4, 2.9, 2.3, "COMPTE À REBOURS", f"{cd['reste_j']} j. à travailler",
+                 f"{cd['trav']} / {cd['total_j']} j travaillés", border_color=STAR_BLUE)
+    add_kpi_card(s2, 3.55, 1.4, 3.0, 2.3, f"CUMUL RÉALISÉ ({cd['pct_annuel']*100:.1f}%)",
+                 f"{fmt_int(cd['cumul_real'])} HL", f"Reste annuel : {fmt_int(cd['reste_annuel'])} HL", border_color=STAR_GREEN)
+    add_kpi_card(s2, 6.80, 1.4, 3.0, 2.3, "CADENCE REQUISE MOIS", f"{fmt_int(cd['cadence_mois_req'])} HL/j",
+                 f"Moyenne actuelle : {fmt_int(cd['moy_mois'])} HL/j", border_color=STAR_RED)
+    add_kpi_card(s2, 10.05, 1.4, 2.9, 2.3, f"CAP MOIS ({cd['pct_mois']*100:.1f}%)",
+                 f"{fmt_int(cd['real_mois'])} HL", f"Cible mois : {fmt_int(cd['obj_mois'])} HL")
 
-    # 2. AGENDA & SYNTHÈSE EXÉCUTIVE
-    s2 = add_content_slide(
-        prs, "Synthèse Exécutive COCOR",
-        f"Vue consolidée à {j['jours_travailles']}/{j['jours_ouvres_mois']} jours ouvrés : {fmt_num(g['hl_mois'])} HL réalisés",
-        "Alignement S&OP, pilotage des cadences, pénétration PDV et sécurisation des emballages",
-        label, 2, total,
-    )
-    add_kpi_cards(s2, [
-        {"label": "Réalisé Mois", "value": f"{fmt_num(g['hl_mois'])} HL", "delta": f"{fmt_pct(g['vs_r0_mois_pct'])} vs R0 | {fmt_pct(g['vs_a1_mois_pct'])} vs A-1", "positive": g["vs_a1_mois_pct"] >= 0},
-        {"label": "Demand Plan S&OP 12M", "value": f"{df_sop['sop_hl'].sum()/1e6:.2f} M HL", "delta": f"vs R0 12M : {fmt_pct((df_sop['sop_hl'].sum()/df_sop['r0_hl'].sum()-1)*100)}", "positive": True},
-        {"label": "DN Moyenne Globale", "value": f"{dn['by_typo']['dn_reelle_pct'].mean():.1f}%", "delta": f"Régularité : {dn['by_typo']['regularite_pct'].mean():.1f}% ({dn['latest_week']})", "positive": True},
-        {"label": "Taux Déconsignation 12M", "value": f"{dc['trend_12m']['taux_dc_pct'].iloc[-1]:.1f}%", "delta": "Cible : 95.0% | Suivi Plan 1=1", "positive": dc["trend_12m"]["taux_dc_pct"].iloc[-1] >= 95.0},
-    ])
-    add_callout_box(
-        s2, "Ordre du Jour COCOR (5 Blocs Opérationnels)",
-        [
-            "1. Prévisions S&OP 12 mois glissants & Compte à Rebours Volume / Mix / DRV",
-            "2. Pénétration DN, QA/NA & Régularité par typologie de Point de Vente",
-            "3. Réapprovisionnement, Stocks Critiques, Ruptures PV & Usines APY/DIE",
-            "4. Déconsignation 12 mois glissants par emballage & Plans d'Action 1=1",
-            "5. Décisions inter-directions (Commerce / Supply / Finance)",
-        ],
-        left=0.45, top=2.70, width=12.43, height=3.85, accent_key="STAR_DARK"
-    )
+    add_kpi_card(s2, 0.4, 4.1, 12.55, 2.4, "SYNTHÈSE ATTERRISSAGE ANNUEL",
+                 f"Atterrissage projeté : {fmt_int(cd['atterrissage'])} HL",
+                 f"Règles d'ouverture : Samedis inclus · Dimanches & Jours fériés exclus · Écart vs objectif : {fmt_int(cd['atterrissage'] - cd['obj_annuel'])} HL")
 
-    # 3. PRÉVISIONS S&OP 12 MOIS
-    s3 = add_content_slide(
-        prs, "Prévisions S&OP 12 Mois",
-        f"Demand Plan S&OP 12 mois glissants à {df_sop['sop_hl'].sum()/1e6:.2f} M HL (+{((df_sop['sop_hl'].sum()/df_sop['r0_hl'].sum())-1)*100:.1f}% vs Budget R0)",
-        "Horizon glissant M+1 à M+12 : alignement capacités usines APY/DIE et besoins commerciaux",
-        label, 3, total,
-    )
-    img_sop = chart_sop_12m(df_sop, "cocor_sop12.png")
-    add_chart_image(s3, img_sop, 0.45, 1.35, 12.43, 3.65)
-    sop_rows = [
-        ["Budget R0", f"{fmt_num(df_sop['r0_hl'].sum())} HL", f"{fmt_num(df_sop['r0_hl'].mean())} HL/m", "Base budgétaire annuelle"],
-        ["Objectif R2", f"{fmt_num(df_sop['r2_hl'].sum())} HL", f"{fmt_num(df_sop['r2_hl'].mean())} HL/m", "Révision opérationnelle"],
-        ["Demand Plan S&OP", f"{fmt_num(df_sop['sop_hl'].sum())} HL", f"{fmt_num(df_sop['sop_hl'].mean())} HL/m", "Consensus DCM / Supply Chain"],
+    # --- SLIDE 3 : Situation MIX / Segment ---
+    s3 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s3, "Situation MIX / Segment : Pilotage du Mix Objectif R2",
+                    "Comparaison Mix Réalisé à Date vs Mix Objectif R2")
+    df_mix = kpis["df_mix"]
+    mix_img = plot_mix_bars(df_mix)
+    s3.shapes.add_picture(mix_img, Inches(0.4), Inches(1.15), width=Inches(8.4))
+
+    mix_rows = []
+    for seg, r in df_mix.iterrows():
+        mix_rows.append([seg, fmt_int(r["Réalisé Cumul"]), f"{r['Mix Réel %']*100:.1f}%",
+                         f"{r['Mix Obj R2 %']*100:.1f}%", f"{r['Écart Mix (pts)']:+.2f} pts",
+                         fmt_int(r["Obj Annuel R2"]), fmt_int(r["Reste Annuel"]), fmt_int(r["Cadence (HL/j)"])])
+    add_styled_table(s3, 0.4, 3.55, 12.5, 3.3,
+                     ["Segment", "Réalisé Cumul", "Mix Réel", "Mix Obj R2", "Écart Mix", "Obj Annuel", "Reste Annuel", "Cadence HL/j"],
+                     mix_rows, col_widths=[1.6, 1.6, 1.2, 1.2, 1.3, 1.6, 1.6, 2.4], font_size=9.0, pct_cols={4})
+
+    # --- SLIDE 4 : ENERGY : Taux de pénétration (Direct & Indirect) ---
+    s4 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s4, "ENERGY : Taux de pénétration (Direct & Indirect)",
+                    "Suivi DN réelle vs Cible DN (%) par Typologie et SKU")
+    dn_en = kpis["dn_energy"]
+    en_rows = []
+    for _, r in dn_en.head(14).iterrows():
+        ecart = r["cible_dn_pct"] - r["dn_reelle_pct"]
+        en_rows.append([r["typologie_pdv"], r["marque"], r["format"], f"{r['cible_dn_pct']:.0f}%",
+                        f"{r['dn_reelle_pct']:.0f}%", f"{ecart:.0f} pts", fmt_int(r["volume_hl"]),
+                        fmt_int(r["cumul_clients_distincts"]), fmt_int(r["univers_total"])])
+    add_styled_table(s4, 0.35, 1.25, 12.6, 5.5,
+                     ["Typologie", "Produit", "Format", "Cible DN", "DN Réelle", "Écart", "Volume (HL)", "PDV Réf.", "Univers"],
+                     en_rows, col_widths=[1.4, 1.3, 1.0, 1.1, 1.2, 1.1, 1.6, 1.9, 2.0], font_size=9.0)
+
+    # --- SLIDES 5 à 10 : Évolution DN & QA/NA en Cols ---
+    dn_all = kpis["dn_all"]
+    combos = [
+        ("FOSA50C", "Epi-bar", "Evolution DN FOSA : EPI BAR"),
+        ("FOSA50C", "Epicerie", "Evolution DN FOSA : EPICERIE"),
+        ("XXL33C", "Epi-bar", "Evolution DN XXL CAN : EPI BAR"),
+        ("XXL33C", "Epicerie", "Evolution DN XXL CAN : EPICERIE"),
+        ("XXL30V", "Epi-bar", "Evolution DN XXL VC 30 : EPI BAR"),
+        ("XXL30V", "Epicerie", "Evolution DN XXL VC 30 : EPICERIE"),
     ]
-    add_styled_table(
-        s3, ["Scénario 12M", "Total 12 Mois", "Moyenne / Mois", "Statut"], sop_rows,
-        left=0.45, top=5.15, width=12.43, row_height=0.38, col_widths=[2.5, 2.5, 2.5, 4.93], right_align_cols={1, 2}, font_size=9.5
-    )
+    for idx, (sku, typo, title) in enumerate(combos, start=5):
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+        sub = dn_all[(dn_all["sku_id"] == sku) & (dn_all["typologie_pdv"] == typo)].sort_values("semaine_iso")
+        last_dn = sub["dn_reelle_pct"].iloc[-1] if len(sub) else 0
+        avg_act = (sub["nb_clients_actifs_sem"].mean() / max(sub["univers_total"].iloc[0], 1) * 100) if len(sub) else 0
+        add_star_header(sl, title, f"DN : {last_dn:.0f}% | En moyenne, {avg_act:.1f}% de l'univers est activé par semaine")
+        img1 = plot_dn_combo(sub, f"Volume (cols) & Cumul DN (%) — {typo}", f"dn_{idx}.png")
+        img2 = plot_qana_line(sub, f"QA / NA en Cols — {sku} ({typo})", f"qana_{idx}.png")
+        sl.shapes.add_picture(img1, Inches(0.35), Inches(1.45), width=Inches(6.2))
+        sl.shapes.add_picture(img2, Inches(6.75), Inches(1.45), width=Inches(6.2))
 
-    # 4. COMPTE À REBOURS VOLUME MENSUEL
-    s4 = add_content_slide(
-        prs, "Compte à Rebours Volume",
-        f"Cadence actuelle {fmt_num(g['cadence_actuelle_hl_j'])} HL/j sur {j['jours_travailles']} j ouvrés (reste {j['jours_restants']} j)",
-        f"Objectif R0 : {fmt_num(g['r0_mois'])} HL • Reste à faire : {fmt_num(g['reste_a_faire_hl'])} HL",
-        label, 4, total,
-    )
-    add_kpi_cards(s4, [
-        {"label": "Jours Ouvrés Travaillés", "value": f"{j['jours_travailles']} / {j['jours_ouvres_mois']}", "delta": f"Avancement temps : {j['avancement_temps_pct']:.1f}%", "positive": True},
-        {"label": "Cadence Actuelle", "value": f"{fmt_num(g['cadence_actuelle_hl_j'])} HL/j", "delta": f"Extrapolation : {fmt_num(g['extrap_mois'])} HL", "positive": g["extrap_vs_r0_pct"] >= 0},
-        {"label": "Cadence Requise (Reste)", "value": f"{fmt_num(g['cadence_requise_hl_j'])} HL/j", "delta": f"Reste à faire : {fmt_num(g['reste_a_faire_hl'])} HL", "positive": g["cadence_requise_hl_j"] <= g["cadence_actuelle_hl_j"]},
-    ])
-    img_d = chart_ventes_journalieres(kpi.get_daily_sales_series(), g["r0_mois"], "cocor_daily.png")
-    add_chart_image(s4, img_d, 0.45, 2.65, 8.2, 4.15)
-    add_callout_box(
-        s4, "Lecture Compte à Rebours",
-        [
-            f"Écart vs A-1 : {fmt_pct(g['vs_a1_mois_pct'])}",
-            f"Écart vs Budget R0 : {fmt_pct(g['vs_r0_mois_pct'])}",
-            f"Extrapolation vs R0 : {fmt_pct(g['extrap_vs_r0_pct'])}",
-            "Règle : Jours ouvrés incluent Samedis, excluent Dimanches & Fériés.",
-        ],
-        left=8.85, top=2.65, width=4.03, height=4.15, accent_key="STAR_RED"
-    )
+    # --- SLIDE 11 : Situation Réappro ---
+    s11 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s11, "Situation Réappro", "Régularité de réachat et fréquence hebdomadaire (Distributeur STAR & GMS)")
+    last_sem = dn_all["semaine_iso"].max()
+    reap_rows = []
+    for typo in ["DS", "GMS"]:
+        sub = dn_all[(dn_all["semaine_iso"] == last_sem) & (dn_all["typologie_pdv"] == typo)]
+        for _, r in sub.iterrows():
+            reap_rows.append([typo, r["sku_id"], f"{r['dn_reelle_pct']:.0f}%",
+                              f"{r['taux_regularite_reachat_pct']:.0f}%", f"{r['freq_achat_hebdo']:.2f}",
+                              f"{r['vol_moy_commande']:.1f}", f"{r['vol_hebdo_moy_client']:.1f}"])
+    add_styled_table(s11, 0.4, 1.3, 12.5, 5.4,
+                     ["Canal", "Article", "DN Direct", "Régularité Réachat", "Fréq. Hebdo", "Vol Moy / Cmd", "Vol Hebdo / Clt"],
+                     reap_rows[:12], col_widths=[1.4, 1.8, 1.5, 2.0, 1.8, 2.0, 2.0], font_size=9.5)
 
-    # 5. COMPTE À REBOURS PAR SEGMENT & MIX
-    s5 = add_content_slide(
-        prs, "Compte à Rebours Segment & Mix",
-        "Analyse des volumes réalisés par segment et évolution du mix en points vs A-1",
-        f"Total MADA : {fmt_num(g['hl_mois'])} HL (R0 : {fmt_num(g['r0_mois'])} HL)",
-        label, 5, total,
-    )
-    seg_rows = []
-    for _, r in df_seg.iterrows():
-        seg_rows.append([
-            r["segment"], fmt_num(r["hl_n"]), fmt_num(r["r0_hl"]),
-            fmt_pct(r["vs_r0_pct"]), fmt_pct(r["vs_a1_pct"]),
-            f"{r['poids_n_pct']:.1f}%", f"{r['ecart_mix_pts']:+.2f} pts"
-        ])
-    seg_rows.append([
-        "TOTAL MADA", fmt_num(df_seg["hl_n"].sum()), fmt_num(df_seg["r0_hl"].sum()),
-        fmt_pct(g["vs_r0_mois_pct"]), fmt_pct(g["vs_a1_mois_pct"]), "100.0%", "0.00 pts"
-    ])
-    add_styled_table(
-        s5, ["Segment", "Réalisé HL", "Budget R0", "vs R0", "vs A-1", "Mix N %", "Écart Mix"], seg_rows,
-        left=0.45, top=1.40, width=12.43, row_height=0.48,
-        col_widths=[2.1, 1.8, 1.8, 1.5, 1.5, 1.5, 2.23],
-        right_align_cols={1, 2, 3, 4, 5, 6}, cond_cols={3: "pct", 4: "pct", 6: "pct"}, font_size=10.0
-    )
-    add_callout_box(
-        s5, "Effet Mix & Valorisation",
-        [
-            "Le mix 1-BIERES et 3-ENERGY soutient le prix moyen pondéré (Ar/HL).",
-            "Surveiller le rattrapage sur les segments à fort potentiel saisonnier avant Décembre.",
-        ],
-        left=0.45, top=5.30, width=12.43, height=1.35, accent_key="BLUE_ACCENT"
-    )
+    # --- SLIDE 12 : Volume Vs Régularité ---
+    s12 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s12, "Volume Vs Régularité", "Comparatif hebdomadaire Distributeur STAR vs GMS (8 dernières semaines)")
+    img_vr = plot_vol_vs_regularite(dn_all)
+    s12.shapes.add_picture(img_vr, Inches(0.5), Inches(1.45), width=Inches(12.2))
 
-    # 6. COMPTE À REBOURS PAR DRV & TOP AGENCES
-    s6 = add_content_slide(
-        prs, "Compte à Rebours DRV & Agences",
-        "Performance par Direction Régionale des Ventes (DRV) et top agences contributrices",
-        "Réalisé vs Budget R0 et vs A-1",
-        label, 6, total,
-    )
-    drv_rows = [
-        [r["drv_region"], fmt_num(r["hl_n"]), fmt_num(r["r0_hl"]), fmt_pct(r["vs_r0_pct"]), fmt_pct(r["vs_a1_pct"]), f"{r['poids_n_pct']:.1f}%"]
-        for _, r in df_drv.iterrows()
+    # --- SLIDE 13 : Stock ENERGY ---
+    s13 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s13, "Stock ENERGY", "Suivi des agences en rupture, agences critiques et stocks usines (APY / DIE)")
+    st_en = kpis["st_en"][kpis["st_en"]["statut_agence"] != "OK"].head(12)
+    st_rows = [[r["sku_id"], r["code_agence"], r["statut_agence"], fmt_int(r["en_cours"]),
+                f"{r['couverture_jours']:.1f} j", f"{int(r['prevision_arrivee_jours'])} j",
+                fmt_int(r["stock_restant_ag"]), fmt_int(r["stock_usine_apy"]), fmt_int(r["stock_usine_die"])]
+               for _, r in st_en.iterrows()]
+    add_styled_table(s13, 0.35, 1.25, 12.6, 5.5,
+                     ["Produit", "Agence", "Statut", "En cours", "Couv (j)", "Prév. Arrivée", "Stock AG", "Stock APY", "Stock DIE"],
+                     st_rows, col_widths=[1.3, 1.5, 1.2, 1.3, 1.2, 1.4, 1.5, 1.6, 1.6], font_size=9.0)
+
+    # --- SLIDES 14 à 17 : Déconsignation 12 mois glissants & Focus Emballages ---
+    dc_all = kpis["dc_all"]
+    emballages = [
+        ("Global", "Déconsignation 12 mois glissants : Tendance globale"),
+        ("Brune 50", "Déconsignation : Brunes 50 — Action 1=1 en national"),
+        ("Verte 33", "Déconsignation : Verte 33 — Action 1=1 sur AG01 et AG11"),
+        ("65 Verte", "Déconsignation : 65 Verte — Action 1=1 sur TMV"),
     ]
-    add_styled_table(
-        s6, ["DRV", "Réalisé HL", "Budget R0", "vs R0", "vs A-1", "Poids %"], drv_rows,
-        left=0.45, top=1.35, width=6.1, row_height=0.45,
-        col_widths=[1.2, 1.15, 1.15, 0.85, 0.85, 0.9],
-        right_align_cols={1, 2, 3, 4, 5}, cond_cols={3: "pct", 4: "pct"}, font_size=9.2
-    )
-    ag_rows = [
-        [r["nom_agence"], r["drv_region"], fmt_num(r["hl_n"]), fmt_pct(r["vs_r0_pct"]), fmt_pct(r["vs_a1_pct"])]
-        for _, r in df_ag.head(10).iterrows()
-    ]
-    add_styled_table(
-        s6, ["Top 10 Agences", "DRV", "Réalisé HL", "vs R0", "vs A-1"], ag_rows,
-        left=6.75, top=1.35, width=6.13, row_height=0.42,
-        col_widths=[2.05, 0.95, 1.13, 1.0, 1.0],
-        right_align_cols={2, 3, 4}, cond_cols={3: "pct", 4: "pct"}, font_size=8.8
-    )
+    for emb, title in emballages:
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+        sub = dc_all[dc_all["type_emballage"] == emb]
+        last_dt = sub["date_situation"].max()
+        sub_last = sub[sub["date_situation"] == last_dt].sort_values("taux_dc_pct")
+        tx_moy = sub_last["taux_dc_pct"].mean()
+        ec_tot = sub_last["ecart_dc_btls"].sum()
+        add_star_header(sl, title, f"Taux D/C 12M glissants : {tx_moy:.1f}% | Écart : {fmt_int(ec_tot)} btls (Situation au {last_dt})")
 
-    # 7. PÉNÉTRATION DN PAR TYPOLOGIE DE PDV
-    s7 = add_content_slide(
-        prs, "Pénétration DN par Typologie",
-        f"Distribution Numérique (DN) moyenne à {dn['by_typo']['dn_reelle_pct'].mean():.1f}% sur {dn['latest_week']}",
-        "Comparatif Univers, Clients Distincts Cumulés, DN Réelle vs Cible par typologie PDV",
-        label, 7, total,
-    )
-    dn_rows = [
-        [
-            r["typologie_pdv"], fmt_num(r["univers_total"]), fmt_num(r["cumul_clients"]),
-            f"{r['dn_reelle_pct']:.1f}%", f"{r['cible_dn_pct']:.1f}%",
-            f"{r['dn_reelle_pct']-r['cible_dn_pct']:+.1f} pts", f"{r['qa_na_cols']:.1f}"
-        ]
-        for _, r in dn["by_typo"].iterrows()
-    ]
-    add_styled_table(
-        s7, ["Typologie PDV", "Univers", "Clients Cum.", "DN Réelle", "Cible DN", "Écart Cible", "QA/NA (Cols)"], dn_rows,
-        left=0.45, top=1.40, width=12.43, row_height=0.46,
-        col_widths=[1.9, 1.5, 1.7, 1.6, 1.6, 1.9, 2.23],
-        right_align_cols={1, 2, 3, 4, 5, 6}, cond_cols={5: "pct"}, font_size=9.5
-    )
+        dc_rows = [[r["code_agence"], f"{r['taux_dc_pct']:.1f}%", fmt_int(r["ecart_dc_btls"]),
+                    fmt_int(r["ecart_dc_cols"]), str(int(r["nb_ds_impactants"])), r["action_1_egal_1"]]
+                   for _, r in sub_last.head(14).iterrows()]
+        add_styled_table(sl, 0.4, 1.3, 12.5, 5.4,
+                         ["Code Agence", "Taux D/C", "Écart (btls)", "Écart (cols)", "DS Impactants", "Plan d'action"],
+                         dc_rows, col_widths=[1.6, 1.3, 1.6, 1.6, 1.6, 4.8], font_size=9.0)
 
-    # 8. COURBE DN CUMULATIVE & OBJECTIFS
-    s8 = add_content_slide(
-        prs, "Trajectoire DN Hebdomadaire",
-        "Progression continue de la DN cumulée sur les 13 dernières semaines (S36 à S48)",
-        "Nombre de clients actifs hebdomadaires (barres) vs DN cumulée (%) et Cible (%)",
-        label, 8, total,
-    )
-    img_dn = chart_dn_courbe_hebdo(dn["trend_hebdo"], "cocor_dn_hebdo.png")
-    add_chart_image(s8, img_dn, 0.45, 1.40, 12.43, 5.1)
-
-    # 9. ANALYSE QA/NA & TAUX DE RÉGULARITÉ
-    s9 = add_content_slide(
-        prs, "QA / NA & Régularité Réachat",
-        f"Taux de régularité réachat en hausse à {dn['trend_hebdo']['regularite_pct'].iloc[-1]:.1f}% en {dn['latest_week']}",
-        "Quantité Achetée par Acheteur (QA/NA en cols) et fidélisation hebdomadaire",
-        label, 9, total,
-    )
-    img_qa = chart_qa_na_regularite(dn["trend_hebdo"], "cocor_qa_na.png")
-    add_chart_image(s9, img_qa, 0.45, 1.40, 12.43, 5.1)
-
-    # 10. FRÉQUENCE D'ACHAT & VOLUME MOYEN PAR COMMANDE
-    s10 = add_content_slide(
-        prs, "Comportement d'Achat PDV",
-        "Fréquence d'achat hebdomadaire et volume moyen par commande selon la typologie",
-        "Indicateurs d'activation et d'intensité d'achat",
-        label, 10, total,
-    )
-    freq_rows = [
-        [
-            r["typologie_pdv"], f"{r['freq_hebdo']:.2f}x / sem",
-            f"{r['vol_moy_cmd']:.2f} HL", f"{r['qa_na_hecto']:.2f} HL",
-            f"{r['regularite_pct']:.1f}%"
-        ]
-        for _, r in dn["by_typo"].iterrows()
-    ]
-    add_styled_table(
-        s10, ["Typologie PDV", "Fréquence Hebdo", "Vol. Moy / Cmd", "Vol. Hebdo / Client", "Taux Régularité"], freq_rows,
-        left=0.45, top=1.40, width=12.43, row_height=0.48,
-        col_widths=[2.4, 2.4, 2.5, 2.6, 2.53],
-        right_align_cols={1, 2, 3, 4}, font_size=9.5
-    )
-
-    # 11. RÉAPPROVISIONNEMENT & COUVERTURE AGENCES
-    s11 = add_content_slide(
-        prs, "Réapprovisionnement Agences",
-        "État des stocks agences, en-cours de transit et délais d'arrivée prévus",
-        f"Situation consolidée au {stk['date']} — Priorisation des expéditions",
-        label, 11, total,
-    )
-    reap_rows = [
-        [r["nom_agence"], r["sku_nom"], f"{r['stock_restant_ag']:.0f}", f"{r['en_cours']:.0f}", f"{r['couverture_jours']:.1f} j", f"{r['prevision_arrivee_jours']} j", r["statut_agence"]]
-        for _, r in stk["alertes_df"].head(11).iterrows()
-    ]
-    add_styled_table(
-        s11, ["Agence", "SKU", "Stock Ag.", "En-cours", "Couv. (j)", "Arrivée", "Statut"], reap_rows,
-        left=0.45, top=1.35, width=12.43, row_height=0.44,
-        col_widths=[2.5, 2.4, 1.3, 1.3, 1.4, 1.4, 2.13],
-        right_align_cols={2, 3, 4, 5}, cond_cols={6: "statut"}, font_size=9.2
-    )
-
-    # 12. FOCUS STOCKS CRITIQUES & RUPTURES PV
-    s12 = add_content_slide(
-        prs, "Stocks Critiques & Ruptures PV",
-        f"Impact ruptures estimé à {fmt_num(stk['rupture_pv_total_hl'])} HL ({stk['taux_rupture_moy_pct']:.2f}% taux moyen)",
-        "Lignes Agence x SKU en statut Rupture (<= 2j) ou Critique (<= 7j)",
-        label, 12, total,
-    )
-    rupt_rows = [
-        [r["nom_agence"], r["drv_region"], r["sku_nom"], f"{r['couverture_jours']:.1f} j", f"{r['rupture_pv_hl']:.1f} HL", f"{r['taux_rupture_hecto_pct']:.2f}%", r["statut_agence"]]
-        for _, r in stk["alertes_df"].head(11).iterrows()
-    ]
-    add_styled_table(
-        s12, ["Agence", "DRV", "SKU", "Couv.", "Rupture PV", "Taux Rupt.", "Statut"], rupt_rows,
-        left=0.45, top=1.35, width=12.43, row_height=0.44,
-        col_widths=[2.3, 1.2, 2.4, 1.2, 1.6, 1.6, 2.13],
-        right_align_cols={3, 4, 5}, cond_cols={6: "statut"}, font_size=9.2
-    )
-
-    # 13. STOCK USINES (APY/DIE) & PARC CAGEOTS
-    s13 = add_content_slide(
-        prs, "Stocks Usines & Parc Cageots",
-        f"Stock APY à {fmt_num(stk['stock_apy'])} HL, DIE à {fmt_num(stk['stock_die'])} HL et couverture cageots à {stk['couv_cageots_j']:.1f} j",
-        "Évolution du stock moyen cageots et de la couverture sur les 12 dernières semaines",
-        label, 13, total,
-    )
-    add_kpi_cards(s13, [
-        {"label": "Stock Usine APY", "value": f"{fmt_num(stk['stock_apy'])} HL", "delta": "Capacité tampon Centre/Est/Sud", "positive": True},
-        {"label": "Stock Usine DIE", "value": f"{fmt_num(stk['stock_die'])} HL", "delta": "Capacité tampon Zone Nord", "positive": True},
-        {"label": "Stock Moyen Cageots", "value": f"{fmt_num(stk['stock_cageots'])}", "delta": f"Couverture : {stk['couv_cageots_j']:.1f} jours (Seuil 10j)", "positive": stk["couv_cageots_j"] >= 10},
-    ])
-    img_c = chart_stock_cageots(stk["trend_df"], "cocor_cageots.png")
-    add_chart_image(s13, img_c, 0.45, 2.65, 12.43, 4.15)
-
-    # 14. DÉCONSIGNATION MOIS & CUMUL ANNÉE PAR EMBALLAGE
-    s14 = add_content_slide(
-        prs, "Déconsignation par Emballage",
-        "Performance déconsignation Mois, Cumul Année et 12 Mois Glissants par type d'emballage",
-        "Objectif cible : >= 95.0% • Alerte rouge si < 88.0%",
-        label, 14, total,
-    )
-    dc_sum = dc["summary_df"]
-    dc_rows = []
-    for emb in ["Global", "Brune 50", "Verte 33", "65 Verte"]:
-        sub = dc_sum[dc_sum["type_emballage"] == emb].set_index("periode_type")
-        m_v = sub.loc["MOIS", "taux_dc_pct"] if "MOIS" in sub.index else 0.0
-        y_v = sub.loc["CUMUL_ANNEE", "taux_dc_pct"] if "CUMUL_ANNEE" in sub.index else 0.0
-        g_v = sub.loc["12_MOIS_GLISSANT", "taux_dc_pct"] if "12_MOIS_GLISSANT" in sub.index else 0.0
-        ec_b = int(sub.loc["MOIS", "ecart_dc_btls"]) if "MOIS" in sub.index else 0
-        ec_c = int(sub.loc["MOIS", "ecart_dc_cols"]) if "MOIS" in sub.index else 0
-        ds_i = int(sub.loc["MOIS", "nb_ds_impactants"]) if "MOIS" in sub.index else 0
-        dc_rows.append([emb, f"{m_v:.1f}%", f"{y_v:.1f}%", f"{g_v:.1f}%", fmt_num(ec_c), fmt_num(ec_b), str(ds_i)])
-    add_styled_table(
-        s14, ["Emballage", "Taux Mois", "Cumul YTD", "12M Gliss.", "Écart Cols", "Écart Btls", "DS Impactants"], dc_rows,
-        left=0.45, top=1.45, width=12.43, row_height=0.58,
-        col_widths=[2.0, 1.6, 1.6, 1.6, 1.8, 1.9, 1.93],
-        right_align_cols={1, 2, 3, 4, 5, 6}, cond_cols={1: "dc", 2: "dc", 3: "dc"}, font_size=10.0
-    )
-    add_callout_box(
-        s14, "Analyse Emballages Consignés",
-        [
-            "La 65 Verte maintient une bonne rotation grâce aux enlèvements directs DS.",
-            "Effort prioritaire requis sur Brune 50 et Verte 33 en zones périphériques.",
-        ],
-        left=0.45, top=4.70, width=12.43, height=1.8, accent_key="STAR_RED"
-    )
-
-    # 15. DÉCONSIGNATION TENDANCE 12 MOIS GLISSANTS
-    s15 = add_content_slide(
-        prs, "Déconsignation 12 Mois Glissants",
-        "Trajectoire du taux de déconsignation Global 12M glissants vs Cible 95.0%",
-        "Suivi de la restitution nette sur fenêtre mobile de 12 mois",
-        label, 15, total,
-    )
-    img_dc = chart_deconsignation_12m(dc["trend_12m"], "cocor_dc12m.png")
-    add_chart_image(s15, img_dc, 0.45, 1.40, 12.43, 5.1)
-
-    # 16. PLANS D'ACTION 1=1 PAR AGENCE
-    s16 = add_content_slide(
-        prs, "Plans d'Action 1=1 Déconsignation",
-        "Ciblage des agences sous 95% (12M glissants) et actions 1=1 déployées",
-        "Classement par taux de déconsignation croissant — Suivi hebdomadaire MV / DS",
-        label, 16, total,
-    )
-    ag_dc_rows = [
-        [r["nom_agence"], r["drv_region"], f"{r['taux_dc_pct']:.1f}%", fmt_num(r["ecart_dc_cols"]), str(int(r["nb_ds_impactants"])), r["action_1_egal_1"]]
-        for _, r in dc["agences_1_egal_1"].head(11).iterrows()
-    ]
-    add_styled_table(
-        s16, ["Agence", "DRV", "Taux 12M", "Écart Cols", "DS Imp.", "Action 1=1 Déployée"], ag_dc_rows,
-        left=0.45, top=1.35, width=12.43, row_height=0.44,
-        col_widths=[2.1, 1.0, 1.1, 1.2, 0.9, 6.13],
-        right_align_cols={2, 3, 4}, cond_cols={2: "dc"}, font_size=8.8
-    )
-
-    # 17. DÉCISIONS COCOR & PROCHAINES ÉTAPES
-    s17 = add_content_slide(
-        prs, "Décisions COCOR & S&OP",
-        "Feuille de route opérationnelle pour la clôture du mois et le cycle S&OP suivant",
-        "Engagements DCM, Supply Chain et Contrôle de Gestion",
-        label, 17, total,
-    )
-    add_callout_box(
-        s17, "Décisions Commerciales",
-        [
-            f"Atteindre la cadence de {fmt_num(g['cadence_requise_hl_j'])} HL/j sur les {j['jours_restants']} derniers jours ouvrés.",
-            "Valider les engagements S&OP M+1 à M+3 avec les DRV pour anticiper le pic festif.",
-        ],
-        left=0.45, top=1.40, width=6.05, height=2.5, accent_key="STAR_RED"
-    )
-    add_callout_box(
-        s17, "Décisions Supply & Emballages",
-        [
-            "Débloquer les transferts inter-agences vers le Sud (FTD, MDV, IHS).",
-            "Appliquer le blocage crédit emballage sur les DS < 88% de taux DC.",
-        ],
-        left=6.83, top=1.40, width=6.05, height=2.5, accent_key="KPI_GREEN"
-    )
-    add_callout_box(
-        s17, "Prochain Rendez-vous",
-        [
-            f"Prochain COCOR DCM : Semaine S{kpi.semaine_num+1:02d} • Revue des plans d'action 1=1 et clôture mensuelle.",
-        ],
-        left=0.45, top=4.20, width=12.43, height=2.2, accent_key="STAR_DARK"
-    )
-
-    out_path = out_dir / f"COCOR_DCM_{ddmmyy}.pptx"
+    if not out_path:
+        out_path = os.path.join(OUTPUT_DIR, f"COCOR_DCM_{ref_date}.pptx")
     prs.save(out_path)
-    print(f"[OK] COCOR DCM généré : {out_path}")
     return out_path
 
-# ==============================================================================
+# ============================================================================
 # SECTION : generate_mensuel.py
-# ==============================================================================
-
-from pathlib import Path
-
-NAV_SECTIONS = ["Synthèse", "Résultats", "Canaux/FV", "RTM & DN", "Supply/DC", "Trade & M+1"]
-
-
-def fmt_num(v: float, dec: int = 0) -> str:
-    return f"{v:,.{dec}f}".replace(",", " ")
+# ============================================================================
+"""
+Générateur du rapport Reporting DCM Mensuel (28 slides).
+"""
 
 
-def fmt_pct(v: float) -> str:
-    sign = "+" if v >= 0 else ""
-    return f"{sign}{v:.1f}%"
+def fmt_int(v):
+    return f"{int(round(v)):,}".replace(",", " ")
 
 
-def generate_mensuel(kpi: KPIEngine, out_dir: Path = OUTPUT_DIR) -> Path:
-    prs = create_presentation()
-    total = 28
-    label = f"Reporting DCM Mensuel — {kpi.mois_nom} {kpi.annee}"
+def fmt_pct(v):
+    sign = "+" if v > 0 else ""
+    return f"{sign}{v*100:.0f}%"
 
-    g = kpi.get_global_kpis()
-    j = kpi.jours_info
-    df_hist = kpi.get_historique_annuel()
-    df_seg_m = kpi.get_breakdown("segment", "MOIS")
-    df_seg_y = kpi.get_breakdown("segment", "YTD")
-    df_marq = kpi.get_breakdown("marque", "MOIS")
-    df_fmt = kpi.get_breakdown("format", "MOIS")
-    df_emb = kpi.get_breakdown("type_emballage", "MOIS")
-    df_drv_m = kpi.get_breakdown("drv_region", "MOIS")
-    df_drv_y = kpi.get_breakdown("drv_region", "YTD")
-    df_ag_m = kpi.get_breakdown("code_agence", "MOIS").merge(
-        kpi.dim_geo[["code_agence", "nom_agence", "drv_region"]], on="code_agence", how="left"
-    )
-    df_ag_y = kpi.get_breakdown("code_agence", "YTD").merge(
-        kpi.dim_geo[["code_agence", "nom_agence", "drv_region"]], on="code_agence", how="left"
-    )
-    df_canal = kpi.get_breakdown("canal_macro", "MOIS")
-    df_circ = kpi.get_breakdown("circuit", "MOIS")
-    df_typo = kpi.get_breakdown("typologie_pdv", "MOIS")
-    df_tv = kpi.get_breakdown("type_vente", "MOIS")
-    df_mv = kpi.get_force_vente_perf("MV")
-    df_cs = kpi.get_force_vente_perf("CS")
-    dn = kpi.get_dn_summary()
-    stk = kpi.get_stocks_summary()
-    cred = kpi.get_credit_summary()
-    dc = kpi.get_deconsignation_summary()
-    df_lanc = kpi.get_lancements_perf()
-    df_sop = kpi.get_sop_12m_rolling()
 
-    def s_add(num, kicker, title, subtitle, nav):
-        return add_content_slide(prs, kicker, title, subtitle, label, num, total, NAV_SECTIONS, nav)
+def build_mensuel(kpis_m, kpis_codir, ref_date="2026-11-30", out_path=None):
+    prs = new_presentation()
+    mois_str = ref_date[:7]
 
-    # 1. COVER
-    add_cover_slide(
-        prs,
-        kicker="STAR Madagascar • Direction Commerciale & Marketing",
-        title=f"Reporting DCM Mensuel — {kpi.mois_nom} {kpi.annee}",
-        subtitle="Bilan complet : Historique, Résultats Mois & Cumul YTD, Canaux, Force de Vente, RTM/e-Leader, Supply, Crédit, Trade & Perspectives M+1",
-        meta=f"Arrêté au {kpi.ref_date.strftime('%d/%m/%Y')}  |  Socle de données unifié STAR DCM",
-    )
+    # --- SLIDE 1 : Couverture ---
+    add_star_cover(prs, "DIRECTION\nCOMMERCIALE", f"Rapport d'activités — {mois_str}")
 
-    # 2. SOMMAIRE & FAITS MARQUANTS
-    s2 = s_add(2, "Sommaire & Faits Marquants",
-               f"Croissance YTD de {fmt_pct(g['vs_a1_ytd_pct'])} à {g['hl_ytd']/1e6:.2f} M HL ; CA mensuel à {g['ca_mois_milliard']:.1f} Mds Ar",
-               "Architecture du reporting en 6 chapitres et faits marquants du mois", "Synthèse")
-    add_kpi_cards(s2, [
-        {"label": f"Volume {kpi.mois_nom}", "value": f"{fmt_num(g['hl_mois'])} HL", "delta": f"{fmt_pct(g['vs_a1_mois_pct'])} vs A-1 | {fmt_pct(g['vs_a2_mois_pct'])} vs A-2", "positive": g["vs_a1_mois_pct"] >= 0},
-        {"label": "Cumul YTD", "value": f"{g['hl_ytd']/1e6:.2f} M HL", "delta": f"{fmt_pct(g['vs_a1_ytd_pct'])} vs A-1 | {fmt_pct(g['vs_r0_ytd_pct'])} vs R0", "positive": g["vs_a1_ytd_pct"] >= 0},
-        {"label": "CA Mois / YTD", "value": f"{g['ca_mois_milliard']:.1f} Mds Ar", "delta": f"Cumul YTD : {g['ca_ytd_milliard']:.1f} Mds Ar", "positive": True},
-        {"label": "Taux Déconsignation 12M", "value": f"{dc['trend_12m']['taux_dc_pct'].iloc[-1]:.1f}%", "delta": f"Crédit : {cred['comparatif_3ans'].iloc[-1]['duree_moy_paiement_j']:.1f} j moy.", "positive": True},
-    ])
-    add_callout_box(
-        s2, "Structure du Reporting Mensuel (28 Slides)",
-        [
-            "1. Synthèse & Historique Long Terme (Slides 2–3)",
-            "2. Résultats Globaux, Segments, Marques, Formats, DRV & 17 Agences (Slides 4–11)",
-            "3. Canaux Modern Trade / Spéciaux & Force de Vente MV/CS (Slides 12–16)",
-            "4. Route to Market, e-Leader & Pénétration DN / QA-NA (Slides 17–18)",
-            "5. Supply Chain, Crédit Clients & Déconsignation (Slides 19–21)",
-            "6. Trade Marketing, Peintures, Parc Froid, Lancements & Perspectives M+1 (Slides 22–28)",
-        ],
-        left=0.45, top=2.65, width=12.43, height=4.0, accent_key="STAR_DARK"
-    )
+    # --- SLIDE 2 : Historique Long Terme (1993-2026) ---
+    s2 = prs.slides.add_slide(prs.slide_layouts[6])
+    last_val = kpis_m["hist_m"]["volume_total_hl"].iloc[-1]
+    add_star_header(s2, f"{mois_str} : {fmt_int(last_val)} hl", active_tab="RESULTATS")
+    img_h = plot_historique_1993_2026(kpis_m["hist_m"])
+    s2.shapes.add_picture(img_h, Inches(0.4), Inches(1.15), width=Inches(12.4))
+    tb = s2.shapes.add_textbox(Inches(0.5), Inches(5.75), Inches(12.2), Inches(1.2))
+    tf = tb.text_frame
+    tf.word_wrap = True
+    for i, txt in enumerate([
+        "• Belle résistance face à un mois exigeant, avec un Target commercial proche du record historique.",
+        "• Cap sur l'objectif annuel consolidé (4 300 000 hl) pleinement à portée.",
+        "• Cadence des Managers de Ventes en progression : potentiel à exploiter sur les référencements journaliers."
+    ]):
+        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        p.text = txt
+        p.font.size = Pt(11)
 
-    # 3. HISTORIQUE LONG TERME 1993-2026
-    s3 = s_add(3, "Historique Long Terme",
-               f"Une trajectoire de croissance de 1.15 M HL (1993) à {df_hist['volume_m_hl'].iloc[-1]:.2f} M HL (2026)",
-               "Évolution annuelle des volumes STAR Madagascar sur 34 exercices (Millions HL)", "Synthèse")
-    img_h = chart_historique_1993_2026(df_hist, "mens_hist.png")
-    add_chart_image(s3, img_h, 0.45, 1.35, 12.43, 4.35)
-    add_callout_box(
-        s3, "Lecture Historique",
-        [
-            "Triplement des volumes en 30 ans porté par la Bière (THB), les Boissons Gazeuses et les Eaux.",
-            "Reprise post-2020 soutenue par l'extension du parc froid, les formats PET/CAN et l'innovation.",
-        ],
-        left=0.45, top=5.75, width=12.43, height=1.15, accent_key="STAR_RED"
-    )
+    # --- SLIDE 3 : Vue Globale Mois & Cumul Année par Segment ---
+    s3 = prs.slides.add_slide(prs.slide_layouts[6])
+    seg_m = kpis_m["seg_mois"]
+    tot_m = seg_m["Réel"].sum()
+    add_star_header(s3, f"Mois à {fmt_int(tot_m)} hl", active_tab="OVERVIEW")
+    rows_s3 = []
+    for seg, r in seg_m.iterrows():
+        rows_s3.append([seg, fmt_int(r["Réel"]), fmt_int(r["A-1"]), fmt_pct(r["% A-1"]),
+                        fmt_int(r["Budget"]), fmt_pct(r["% Bud"]), fmt_int(r["A-2"]), fmt_pct(r["% A-2"])])
+    rows_s3.append(["TOTAL", fmt_int(tot_m), fmt_int(seg_m["A-1"].sum()),
+                    fmt_pct((tot_m - seg_m["A-1"].sum()) / max(seg_m["A-1"].sum(), 1)),
+                    fmt_int(seg_m["Budget"].sum()), fmt_pct((tot_m - seg_m["Budget"].sum()) / max(seg_m["Budget"].sum(), 1)),
+                    fmt_int(seg_m["A-2"].sum()), fmt_pct((tot_m - seg_m["A-2"].sum()) / max(seg_m["A-2"].sum(), 1))])
+    add_styled_table(s3, 0.35, 1.25, 6.7, 3.2,
+                     ["Segment (Mois)", "Réel", "A-1", "% A-1", "Budget", "% Bud", "A-2", "% A-2"],
+                     rows_s3, col_widths=[1.2, 0.85, 0.85, 0.65, 0.85, 0.65, 0.85, 0.80], font_size=8.5, pct_cols={3, 5, 7})
 
-    # 4. RÉSULTATS GLOBAUX MOIS & CUMUL YTD
-    s4 = s_add(4, "Résultats Globaux",
-               "Synthèse comparative Mois & Cumul YTD vs A-1, A-2 et Budget R0",
-               f"Cohérence totale MADA : {fmt_num(g['hl_mois'])} HL sur le mois et {fmt_num(g['hl_ytd'])} HL en cumul", "Résultats")
-    glob_rows = [
-        ["Volume (HL)", fmt_num(g["hl_mois"]), fmt_num(g["hl_mois_a1"]), fmt_pct(g["vs_a1_mois_pct"]), fmt_pct(g["vs_r0_mois_pct"]),
-         fmt_num(g["hl_ytd"]), fmt_num(g["hl_ytd_a1"]), fmt_pct(g["vs_a1_ytd_pct"]), fmt_pct(g["vs_r0_ytd_pct"])],
-        ["CA (Mds Ar)", f"{g['ca_mois_milliard']:.2f}", f"{g['ca_mois_a1_milliard']:.2f}",
-         fmt_pct((g["ca_mois_milliard"]/max(0.01, g["ca_mois_a1_milliard"])-1)*100), "-",
-         f"{g['ca_ytd_milliard']:.2f}", "-", "-", "-"],
+    seg_y = kpis_m["seg_ytd"]
+    rows_y = [[seg, fmt_int(r["Réel"]), fmt_int(r["A-1"]), fmt_pct(r["% A-1"]),
+               fmt_int(r["Budget"]), fmt_pct(r["% Bud"])] for seg, r in seg_y.iterrows()]
+    add_styled_table(s3, 0.35, 4.65, 6.7, 2.3,
+                     ["Segment (Cumul YTD)", "Réel YTD", "A-1 YTD", "% A-1", "Budget YTD", "% Bud"],
+                     rows_y, col_widths=[1.5, 1.15, 1.15, 0.85, 1.15, 0.90], font_size=8.5, pct_cols={3, 5})
+
+    img_d = plot_ventes_journalieres(kpis_m["v_daily"])
+    s3.shapes.add_picture(img_d, Inches(7.2), Inches(1.4), width=Inches(5.8))
+
+    # --- SLIDE 4 : Performance par Marques & Segments ---
+    s4 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s4, "Marques : Performance détaillée par Segment", active_tab="OVERVIEW")
+    mq = kpis_m["marque_mois"].reset_index()
+    rows_s4 = [[r["segment"], r["marque"], fmt_int(r["Réel"]), fmt_int(r["A-1"]),
+                fmt_int(r["Ecart A-1"]), fmt_pct(r["% A-1"]), fmt_int(r["A-2"])]
+               for _, r in mq.head(15).iterrows()]
+    add_styled_table(s4, 0.35, 1.2, 9.2, 5.7,
+                     ["Segment", "Marque", "Réel", "A-1", "Écart A-1", "% A-1", "A-2"],
+                     rows_s4, col_widths=[1.5, 1.8, 1.2, 1.2, 1.2, 1.0, 1.3], font_size=8.5, pct_cols={5})
+    add_kpi_card(s4, 9.75, 1.5, 3.2, 4.5, "FAITS MARQUANTS MARQUES", "THB & Caprice",
+                 "• Progression portée par THB et Cristalline\n• Reprise solide sur Eau Vive\n• Alcomix Divers & Vin en retrait", border_color=STAR_RED)
+
+    # --- SLIDE 5 : Écart Mensuel Glissant ---
+    s5 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s5, "Avance portée par THB, Caprice & Cristalline", active_tab="RESULTATS")
+    rows_s5 = [[r["segment"], r["marque"], fmt_int(r["Ecart A-1"]), fmt_pct(r["% A-1"])] for _, r in mq.iterrows()]
+    add_styled_table(s5, 0.4, 1.25, 12.5, 5.6,
+                     ["Segment", "Marque", "Écart vs A-1 (hl)", "Évolution % A-1"],
+                     rows_s5[:16], col_widths=[2.5, 3.5, 3.2, 3.3], font_size=9.0, pct_cols={3})
+
+    # --- SLIDE 6 : Performance par Agences & Régions ---
+    s6 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s6, "Performance par Agences & Régions (DRV)", active_tab="OVERVIEW")
+    ag_m = kpis_m["ag_mois"]
+    rows_s6 = [[ag, fmt_int(r["Réel"]), fmt_int(r["A-1"]), fmt_int(r["Ecart A-1"]),
+                fmt_pct(r["% A-1"]), fmt_int(r["Budget"]), fmt_pct(r["% Bud"])]
+               for ag, r in ag_m.iterrows()]
+    add_styled_table(s6, 0.35, 1.2, 9.2, 5.7,
+                     ["Agence", "Réel", "A-1", "Écart A-1", "% A-1", "Budget", "% Bud"],
+                     rows_s6, col_widths=[1.4, 1.3, 1.3, 1.3, 1.1, 1.4, 1.4], font_size=8.0, pct_cols={4, 6})
+    add_kpi_card(s6, 9.75, 1.5, 3.2, 4.5, "TOP AGENCES", "Ihosy / Fianar / Ambanja",
+                 "Forte dynamique sur les régions Sud et Nord ce mois-ci.", border_color=STAR_GREEN)
+
+    # --- SLIDE 7 : Modern Trade & Canaux Spéciaux ---
+    s7 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s7, "Modern Trade & Canaux Spéciaux", active_tab="RESULTATS")
+    can = kpis_m["canal_m"].reset_index()
+    rows_s7 = [[r["canal_macro"], r["nom_client_enseigne"], fmt_int(r["HL N"]), fmt_int(r["Cols N"]),
+                fmt_int(r["HL N-1"]), fmt_pct(r["Evol N-1"]), fmt_pct(r["Evol N-2"])]
+               for _, r in can[can["canal_macro"] != "Traditionnel"].head(15).iterrows()]
+    add_styled_table(s7, 0.35, 1.25, 12.6, 5.6,
+                     ["Canal", "Enseigne / Client", "HL N", "Cols N", "HL N-1", "Evol N-1", "Evol N-2"],
+                     rows_s7, col_widths=[1.6, 3.5, 1.4, 1.6, 1.4, 1.5, 1.6], font_size=8.5, pct_cols={5, 6})
+
+    # --- SLIDE 8 : Performance Managers des Ventes (MV) ---
+    s8 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s8, "Performance des Managers des Ventes (MV)", active_tab="OVERVIEW")
+    mv = kpis_m["mv_ecart"]
+    mv_rows = [[r["matricule"], r["nom_complet"], "JpM" if r["est_jpm"] else "Non JpM",
+                r["code_agence"], fmt_int(r.get("1-BIERES", 0)), fmt_int(r.get("2-BG", 0)), fmt_int(r.get("4-EAUX", 0))]
+               for _, r in mv.iterrows()]
+    add_styled_table(s8, 0.4, 1.3, 12.5, 5.4,
+                     ["Matricule", "Manager", "Statut", "Agence", "Écart Bières", "Écart BG", "Écart Eaux"],
+                     mv_rows, col_widths=[1.5, 3.2, 1.2, 1.4, 1.7, 1.7, 1.8], font_size=9.5)
+
+    # --- SLIDE 9 : Route to Market ---
+    s9 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s9, "ROUTE TO MARKET — Les chiffres du mois", active_tab="ACTIVITES COMMERCIALES")
+    add_kpi_card(s9, 0.4, 1.3, 2.9, 1.7, "VOLUME GLOBAL", f"{fmt_int(tot_m)} hl", "Volume total du mois")
+    add_kpi_card(s9, 3.55, 1.3, 2.9, 1.7, "DISTRIBUTION NUMÉRIQUE", "100%", "305 / 305 distributeurs")
+    add_kpi_card(s9, 6.70, 1.3, 2.9, 1.7, "DÉCONSIGNATION MOIS", "98%", "Plan d'action 1=1 actif")
+    add_kpi_card(s9, 9.85, 1.3, 2.9, 1.7, "RÉPARTITION CANAL", "94,8% Trad", "5,2% Modern Trade")
+    add_kpi_card(s9, 0.4, 3.4, 6.0, 1.8, "CADENCE AMONT (MV)", "7 DS × 18 réf × 83 hl", "Standard : 6 DS × 20 réf × 50 hl")
+    add_kpi_card(s9, 6.75, 3.4, 6.0, 1.8, "CADENCE AVAL (CS)", "20 Mag × 13 réf × 210 cols", "Standard : 25 Mag × 10 réf × 150 cols")
+    add_kpi_card(s9, 0.4, 5.45, 12.35, 1.3, "ACTIVATION e-Leader", "105 DS actifs sur e-Leader / 144 inscrits", "13 nouvelles licences déployées ce mois")
+
+    # --- SLIDE 10 : Déconsignation Focus ---
+    s10 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s10, "Déconsignation : Focus Brune 50, 65 Verte & 33 Verte", active_tab="RESULTATS")
+    dc_s = kpis_codir["dc_summary"]
+    for idx, (per, lbl) in enumerate([("MOIS", "Taux D/C MOIS"), ("CUMUL_ANNEE", "Taux D/C CUMUL"), ("12_MOIS_GLISSANT", "Taux D/C 12M GLISSANTS")]):
+        d = dc_s.get(per, {"taux_dc_pct": 98.0, "ecart_dc_btls": -500000})
+        add_kpi_card(s10, 0.5 + idx * 4.2, 1.5, 3.8, 2.2, lbl, f"{d['taux_dc_pct']:.1f}%",
+                     f"Écart : {fmt_int(d['ecart_dc_btls'])} btls", bg_color=STAR_LIGHT_BLUE)
+    add_kpi_card(s10, 0.5, 4.1, 12.2, 2.4, "PLAN D'ACTION 1=1", "Suivi systématique de conformité",
+                 "• 1=1 en national sur Brune 50\n• 1=1 à TMV sur la 33 Verte\n• 1=1 en AG11 et AG01 sur 65 Verte\n• Ouverture des crédits sur 186 DS")
+
+    # --- SLIDES 11 & 12 : Performance MV & CS ---
+    for sl_idx, (titre, desc) in enumerate([
+        ("Performance des Managers des Ventes (Courbes)", "Réalisation/j par MV : 7 DS × 18 références × 83 hl (Standard : 6 DS × 20 réf × 50 hl)"),
+        ("Performance des Chefs de Secteur (CS)", "Discipline opérationnelle : 26 PDV × 13 références × 210 cols (Objectif : 25 Mag × 12 réf × 208 cols)"),
+    ], start=11):
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+        add_star_header(sl, titre, desc, active_tab="RESULTATS")
+        add_kpi_card(sl, 0.5, 1.8, 3.8, 4.2, "CLIENTS ACTIFS / VENDEUR", "7 DS/j" if sl_idx == 11 else "26 PDV/j", "Suivi journalier couverture")
+        add_kpi_card(sl, 4.7, 1.8, 3.8, 4.2, "RÉFÉRENCES ACTIVÉES", "18 réf" if sl_idx == 11 else "13 réf", "Moyenne par client activé")
+        add_kpi_card(sl, 8.9, 1.8, 3.8, 4.2, "VOLUME MOYEN (QA/NA)", "83 hl" if sl_idx == 11 else "210 cols", "Surperformance vs standard")
+
+    # --- SLIDE 13 : Stock Moyen Cageots ---
+    s13 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s13, "Stock Moyen Cageots & Couverture", active_tab="RESULTATS")
+    img_cg = plot_stock_cageots(kpis_m["st_cage"])
+    s13.shapes.add_picture(img_cg, Inches(0.5), Inches(1.4), width=Inches(12.2))
+    add_kpi_card(s13, 0.5, 5.4, 12.2, 1.3, "ANALYSE STOCK CAGEOTS",
+                 f"Stock moyen : {fmt_int(kpis_m['st_cage']['stock_cageots'].mean())} cageots",
+                 "Standard cible : 3 000 cageots — Vigilance sur la rotation en fin de mois")
+
+    # --- SLIDE 14 : Activations et Animations Circuit Moderne ---
+    s14 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s14, "100% des animations prévues réalisées — Circuit Moderne", active_tab="ACTIVITES COMMERCIALES")
+    anim = kpis_m["anim"]
+    anim_rows = [[r["circuit"], r["operation"], str(int(r["nb_anim"])), fmt_int(r["ventes_hl"]),
+                  fmt_int(r["objectif_hl"]), f"{r['ventes_hl']/max(r['objectif_hl'],1)*100:.0f}%", r["commentaire"]]
+                 for _, r in anim.iterrows()]
+    add_styled_table(s14, 0.4, 1.3, 12.5, 4.5,
+                     ["Circuit", "Opération", "Anim", "Ventes", "Objectif", "Taux", "Commentaires"],
+                     anim_rows, col_widths=[1.0, 1.8, 0.8, 1.2, 1.2, 0.9, 5.6], font_size=9.0)
+
+    # --- SLIDE 15 : Peintures Murales ---
+    s15 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s15, f"Peintures Murales : +{int(kpis_m['peintures']['pdv_realises'].sum())} PDV réalisés", active_tab="ACTIVITES COMMERCIALES")
+    img_pm = plot_peintures_murales(kpis_m["peintures"])
+    s15.shapes.add_picture(img_pm, Inches(0.4), Inches(1.4), width=Inches(7.0))
+    p_rows = [[r["code_agence"], str(int(r["pdv_realises"])), fmt_int(r["m2_realises"]),
+               str(int(r["pdv_travaux_en_cours"])), str(int(r["pdv_bc_en_cours"]))]
+              for _, r in kpis_m["peintures"].iterrows()]
+    add_styled_table(s15, 7.6, 1.4, 5.3, 4.5,
+                     ["Agence", "PDV", "m²", "Travaux", "BC en cours"],
+                     p_rows, col_widths=[1.2, 0.9, 1.1, 1.0, 1.1], font_size=9.0)
+
+    # --- SLIDE 16 : Gestion Parc Froid (RAF) ---
+    s16 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s16, "Gestion Parc Froid (RAF) — Situation & Déploiement", active_tab="ACTIVITES COMMERCIALES")
+    raf_rows = [[r["categorie"], r["realise"], r["prochaines_etapes"], r["echeance"]]
+                for _, r in kpis_m["raf"].iterrows()]
+    add_styled_table(s16, 0.4, 1.4, 12.5, 4.8,
+                     ["Sujet", "Réalisé", "Prochaines étapes", "Échéance"],
+                     raf_rows, col_widths=[2.5, 3.5, 4.7, 1.8], font_size=9.5)
+
+    # --- SLIDES 17 à 19 : Lancements Produits (XXL Can, Woco Can, BBA Can) ---
+    dn_all = kpis_m["dn_all"]
+    for sku, label in [("XXL33C", "LANCEMENT : XXL Can"), ("WOCO33C", "LANCEMENT : Woco Can"), ("BBA35", "LANCEMENT : BBA Can")]:
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+        add_star_header(sl, label, "Suivi DN par typologie et évolution hebdomadaire QA/NA", active_tab="ACTIVITES COMMERCIALES")
+        sub = dn_all[dn_all["sku_id"] == sku]
+        last_s = sub["semaine_iso"].max()
+        sub_l = sub[sub["semaine_iso"] == last_s]
+        l_rows = [[r["typologie_pdv"], fmt_int(r["univers_total"]), fmt_int(r["cumul_clients_distincts"]),
+                   f"{r['dn_reelle_pct']:.0f}%", f"{r['taux_regularite_reachat_pct']:.0f}%", fmt_int(r["volume_hl"])]
+                  for _, r in sub_l.iterrows()]
+        add_styled_table(sl, 0.4, 1.4, 12.5, 4.8,
+                         ["Typologie", "Univers", "Clients Actifs", "DN %", "Tx Réachat", "Volume (HL)"],
+                         l_rows, col_widths=[2.5, 2.0, 2.0, 2.0, 2.0, 2.0], font_size=9.5)
+
+    # --- SLIDE 20 : Croissance par Circuit & Agence ---
+    s20 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s20, "Croissance par Circuit & Agence (Trad vs Modern)", active_tab="ACTIVITES COMMERCIALES")
+    add_styled_table(s20, 0.4, 1.4, 12.5, 5.2,
+                     ["Agence", "Réel (hl)", "A-1", "Écart A-1", "% A-1", "Budget", "% Budget"],
+                     rows_s6[:14], col_widths=[1.9, 1.8, 1.8, 1.8, 1.6, 1.8, 1.8], font_size=9.0, pct_cols={4, 6})
+
+    # --- SLIDE 21 : Tendance Utilisation e-Leader ---
+    s21 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s21, "Tendance utilisation e-Leader par les Distributeurs", active_tab="ACTIVITES COMMERCIALES")
+    img_el = plot_eleader_tendance(kpis_m["eleader"])
+    s21.shapes.add_picture(img_el, Inches(0.5), Inches(1.4), width=Inches(12.2))
+    add_kpi_card(s21, 0.5, 5.3, 12.2, 1.3, "PLAN D'ACTION e-LEADER",
+                 f"{int(kpis_m['eleader']['nb_ds_eleader_actifs'].iloc[-1])} DS actifs",
+                 "Suivi hebdomadaire et relance d'utilisation sur les licences nouvellement déployées")
+
+    # --- SLIDES 22 à 27 : Focus Canaux (GMS, CHR, SS, Collectivités, Export, Alternatif) ---
+    canaux_focus = [
+        ("GMS", "S1 GMS", "Focus Canal GMS : Toutes les enseignes en dynamique solide"),
+        ("CHR", "D32 CHR Distributeur", "Performance des Distributeurs CHR"),
+        ("Stations Services", "D60 Station Service", "Performance Stations Services (Jovena, Shell, Galana, Total)"),
+        ("Collectivités", "C3 Collectivité", "Canal Collectivités"),
+        ("Export", "Export", "Canal Export (La Réunion & Comores)"),
+        ("Alternatif", "D13 Circuit Sélectif", "Canal Alternatif & Circuit Sélectif"),
     ]
-    add_styled_table(
-        s4, ["Indicateur", "Mois N", "Mois A-1", "vs A-1 M", "vs R0 M", "YTD N", "YTD A-1", "vs A-1 YTD", "vs R0 YTD"],
-        glob_rows, left=0.45, top=1.40, width=12.43, row_height=0.55,
-        col_widths=[1.8, 1.35, 1.35, 1.25, 1.25, 1.5, 1.5, 1.25, 1.18],
-        right_align_cols={1, 2, 3, 4, 5, 6, 7, 8}, cond_cols={3: "pct", 4: "pct", 7: "pct", 8: "pct"}, font_size=9.5
-    )
-    img_sais = chart_saisonnalite_3ans(kpi.ventes_enr, "mens_sais.png")
-    add_chart_image(s4, img_sais, 0.45, 3.20, 12.43, 3.65)
+    for titre_court, circ, titre_long in canaux_focus:
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+        add_star_header(sl, titre_long, active_tab="ACTIVITES COMMERCIALES")
+        sub_c = can[can["circuit"] == circ]
+        c_rows = [[r["nom_client_enseigne"], fmt_int(r["HL N"]), fmt_int(r["HL N-1"]),
+                   fmt_int(r["HL N"] - r["HL N-1"]), fmt_pct(r["Evol N-1"])]
+                  for _, r in sub_c.iterrows()]
+        if not c_rows:
+            c_rows = [[titre_court, "0", "0", "0", "0%"]]
+        add_styled_table(sl, 0.5, 1.5, 12.2, 4.5,
+                         ["Client / Enseigne", "Ventes HL N", "Ventes HL N-1", "Écart", "Evol %"],
+                         c_rows, col_widths=[4.2, 2.0, 2.0, 2.0, 2.0], font_size=10.0, pct_cols={4})
 
-    # 5. PERFORMANCE PAR SEGMENT MOIS & YTD
-    s5 = s_add(5, "Performance Segments",
-               "Résultats Mois & Cumul YTD par Segment — Contributions et écarts vs A-1 / R0",
-               "6 segments officiels : 1-BIERES, 2-BG, 3-ENERGY, 4-EAUX, 5-ALCOMIX, 7-VIN", "Résultats")
-    seg_m_y = df_seg_m.merge(df_seg_y[["segment", "hl_n", "vs_a1_pct", "vs_r0_pct"]], on="segment", suffixes=("_m", "_y"))
-    sy_rows = []
-    for _, r in seg_m_y.iterrows():
-        sy_rows.append([
-            r["segment"], fmt_num(r["hl_n_m"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct_m"]), fmt_pct(r["vs_r0_pct_m"]),
-            fmt_num(r["hl_n_y"]), fmt_pct(r["vs_a1_pct_y"]), fmt_pct(r["vs_r0_pct_y"])
-        ])
-    sy_rows.append([
-        "TOTAL MADA", fmt_num(g["hl_mois"]), "100.0%", fmt_pct(g["vs_a1_mois_pct"]), fmt_pct(g["vs_r0_mois_pct"]),
-        fmt_num(g["hl_ytd"]), fmt_pct(g["vs_a1_ytd_pct"]), fmt_pct(g["vs_r0_ytd_pct"])
-    ])
-    add_styled_table(
-        s5, ["Segment", "Mois HL", "Poids", "vs A-1 M", "vs R0 M", "YTD HL", "vs A-1 YTD", "vs R0 YTD"], sy_rows,
-        left=0.45, top=1.40, width=12.43, row_height=0.52,
-        col_widths=[2.0, 1.6, 1.1, 1.4, 1.4, 1.9, 1.5, 1.53],
-        right_align_cols={1, 2, 3, 4, 5, 6, 7}, cond_cols={3: "pct", 4: "pct", 6: "pct", 7: "pct"}, font_size=9.5
-    )
+    # --- SLIDE 28 : Perspectives Mois Suivant ---
+    s28 = prs.slides.add_slide(prs.slide_layouts[6])
+    h = kpis_codir["header"]
+    add_star_header(s28, "Perspectives Mois Suivant : Pilotage & Cibles", active_tab="PERSPECTIVES")
+    add_kpi_card(s28, 0.5, 1.6, 3.8, 2.2, "EXTRAPOLATION FIN DE MOIS", f"{fmt_int(h['extrap_total'])} hl", f"vs A-1 : {fmt_pct(h['vs_a1'])}")
+    add_kpi_card(s28, 4.7, 1.6, 3.8, 2.2, "BUDGET R0", f"{fmt_int(h['bu_total'])} hl", f"Extrap vs R0 : {fmt_pct(h['vs_bu'])}")
+    add_kpi_card(s28, 8.9, 1.6, 3.8, 2.2, "PRIX MOYEN", f"{fmt_int(h['prix_moy'])} Ar/hl", "Consolidé toutes agences")
+    add_kpi_card(s28, 0.5, 4.2, 12.2, 2.2, "FEUILLE DE ROUTE M+1", "Accélération Cadence & Maîtrise Ruptures",
+                 "• Sécuriser les stocks Energy & Bières sur les agences Sud/Nord\n• Poursuivre le plan 1=1 déconsignation\n• Maximiser l'activation des nouveaux PDV")
 
-    # 6. ÉVOLUTION MENSUELLE & SAISONNALITÉ
-    s6 = s_add(6, "Saisonnalité 2024–2026",
-               "Profil saisonnier marqué : reprise dès Septembre et pic attendu en Décembre",
-               "Comparaison mensuelle des volumes (k HL) sur les 3 derniers exercices", "Résultats")
-    add_chart_image(s6, img_sais, 0.45, 1.40, 12.43, 5.1)
-
-    # 7. PERFORMANCE PAR MARQUE PHARE
-    s7 = s_add(7, "Performance par Marque",
-               "THB, Eau Vive et BBA concentrent l'essentiel des volumes ; FOSA et XXL dynamisent la croissance",
-               f"Top marques sur {kpi.mois_nom} {kpi.annee}", "Résultats")
-    mq_rows = [
-        [r["marque"], fmt_num(r["hl_n"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct"]), fmt_pct(r["vs_a2_pct"]), f"{r['ecart_mix_pts']:+.2f} pts"]
-        for _, r in df_marq.head(12).iterrows()
-    ]
-    add_styled_table(
-        s7, ["Marque", "Volume (HL)", "Poids %", "vs A-1", "vs A-2", "Écart Mix"], mq_rows,
-        left=0.45, top=1.35, width=12.43, row_height=0.41,
-        col_widths=[2.8, 2.0, 1.6, 2.0, 2.0, 2.03],
-        right_align_cols={1, 2, 3, 4, 5}, cond_cols={3: "pct", 4: "pct", 5: "pct"}, font_size=9.0
-    )
-
-    # 8. MIX FORMAT & EMBALLAGE
-    s8 = s_add(8, "Mix Format & Emballage",
-               "Analyse des formats (VER, PET, CAN, FUT) et types d'emballage consigné vs perdu",
-               f"Répartition des {fmt_num(g['hl_mois'])} HL du mois", "Résultats")
-    fmt_rows = [[r["format"], fmt_num(r["hl_n"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct"])] for _, r in df_fmt.iterrows()]
-    add_styled_table(
-        s8, ["Format", "Volume (HL)", "Poids %", "vs A-1"], fmt_rows,
-        left=0.45, top=1.45, width=5.8, row_height=0.52, col_widths=[1.5, 1.6, 1.3, 1.4],
-        right_align_cols={1, 2, 3}, cond_cols={3: "pct"}, font_size=9.5
-    )
-    emb_rows = [[r["type_emballage"], fmt_num(r["hl_n"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct"])] for _, r in df_emb.iterrows()]
-    add_styled_table(
-        s8, ["Type Emballage", "Volume (HL)", "Poids %", "vs A-1"], emb_rows,
-        left=6.65, top=1.45, width=6.23, row_height=0.52, col_widths=[1.8, 1.6, 1.3, 1.53],
-        right_align_cols={1, 2, 3}, cond_cols={3: "pct"}, font_size=9.5
-    )
-    img_seg_m = chart_segment_bars(df_seg_m, "mens_seg.png")
-    add_chart_image(s8, img_seg_m, 0.45, 4.15, 6.2, 2.75)
-    add_callout_box(
-        s8, "Faits Marquants Packaging",
-        [
-            "Progression continue du format CAN (+FOSA & XXL) sur les circuits urbains.",
-            "Le verre consigné (65 Verte, Brune 50) reste le socle du canal Traditionnel.",
-        ],
-        left=6.85, top=4.15, width=6.03, height=2.75, accent_key="STAR_RED"
-    )
-
-    # 9. RÉSULTATS PAR DRV MOIS & YTD
-    s9 = s_add(9, "Performance par DRV",
-               "Les DRV Centre et Est portent près de la moitié des volumes nationaux",
-               "Synthèse Mois & Cumul YTD par Direction Régionale des Ventes", "Résultats")
-    drv_my = df_drv_m.merge(df_drv_y[["drv_region", "hl_n", "vs_a1_pct", "vs_r0_pct"]], on="drv_region", suffixes=("_m", "_y"))
-    dr_rows = [
-        [r["drv_region"], fmt_num(r["hl_n_m"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct_m"]), fmt_pct(r["vs_r0_pct_m"]),
-         fmt_num(r["hl_n_y"]), fmt_pct(r["vs_a1_pct_y"]), fmt_pct(r["vs_r0_pct_y"])]
-        for _, r in drv_my.iterrows()
-    ]
-    add_styled_table(
-        s9, ["DRV", "Mois HL", "Poids", "vs A-1 M", "vs R0 M", "YTD HL", "vs A-1 YTD", "vs R0 YTD"], dr_rows,
-        left=0.45, top=1.45, width=12.43, row_height=0.55,
-        col_widths=[1.6, 1.6, 1.1, 1.4, 1.4, 2.0, 1.65, 1.68],
-        right_align_cols={1, 2, 3, 4, 5, 6, 7}, cond_cols={3: "pct", 4: "pct", 6: "pct", 7: "pct"}, font_size=9.5
-    )
-
-    # 10. CLASSEMENT DES 17 AGENCES - MOIS
-    s10 = s_add(10, "Agences — Mois",
-                f"Classement complet des 17 agences sur {kpi.mois_nom} {kpi.annee}",
-                "Volume réalisé (HL), poids MADA, écart vs A-1 et vs Budget R0", "Résultats")
-    agm_rows = [
-        [r["nom_agence"], r["drv_region"], fmt_num(r["hl_n"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct"]), fmt_pct(r["vs_r0_pct"])]
-        for _, r in df_ag_m.iterrows()
-    ]
-    add_styled_table(
-        s10, ["Agence", "DRV", "Volume Mois (HL)", "Poids %", "vs A-1", "vs R0"], agm_rows,
-        left=0.45, top=1.28, width=12.43, row_height=0.31,
-        col_widths=[3.6, 1.6, 2.2, 1.5, 1.75, 1.78],
-        right_align_cols={2, 3, 4, 5}, cond_cols={4: "pct", 5: "pct"}, font_size=8.4
-    )
-
-    # 11. CLASSEMENT DES 17 AGENCES - CUMUL YTD
-    s11 = s_add(11, "Agences — Cumul YTD",
-                f"Classement complet des 17 agences en cumul YTD (Janvier – {kpi.mois_nom} {kpi.annee})",
-                "Volume cumulé (HL), poids MADA, écart vs A-1 et vs Budget R0 YTD", "Résultats")
-    agy_rows = [
-        [r["nom_agence"], r["drv_region"], fmt_num(r["hl_n"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct"]), fmt_pct(r["vs_r0_pct"])]
-        for _, r in df_ag_y.iterrows()
-    ]
-    add_styled_table(
-        s11, ["Agence", "DRV", "Volume YTD (HL)", "Poids %", "vs A-1 YTD", "vs R0 YTD"], agy_rows,
-        left=0.45, top=1.28, width=12.43, row_height=0.31,
-        col_widths=[3.6, 1.6, 2.2, 1.5, 1.75, 1.78],
-        right_align_cols={2, 3, 4, 5}, cond_cols={4: "pct", 5: "pct"}, font_size=8.4
-    )
-
-    # 12. CANAUX DE DISTRIBUTION MACRO
-    s12 = s_add(12, "Canaux de Distribution",
-                "Le canal Traditionnel reste majoritaire ; Modern Trade et Alternatif progressent",
-                "Répartition par macro-canal (Traditionnel, Modern Trade, Alternatif, Export)", "Canaux/FV")
-    can_rows = [
-        [r["canal_macro"], fmt_num(r["hl_n"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct"]), f"{r['ecart_mix_pts']:+.2f} pts"]
-        for _, r in df_canal.iterrows()
-    ]
-    add_styled_table(
-        s12, ["Canal Macro", "Volume Mois (HL)", "Poids %", "vs A-1", "Écart Mix"], can_rows,
-        left=0.45, top=1.50, width=12.43, row_height=0.55,
-        col_widths=[3.2, 2.5, 2.0, 2.3, 2.43],
-        right_align_cols={1, 2, 3, 4}, cond_cols={3: "pct", 4: "pct"}, font_size=10.0
-    )
-
-    # 13. MODERN TRADE & CIRCUITS SPÉCIAUX
-    s13 = s_add(13, "Modern Trade & Circuits Spéciaux",
-                "Performance détaillée par circuit commercial (G1, S1 GMS, D32, D30, D13, D60, C3)",
-                "Dynamique des circuits à forte valeur ajoutée", "Canaux/FV")
-    circ_rows = [
-        [r["circuit"], fmt_num(r["hl_n"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct"]), fmt_pct(r["vs_a2_pct"])]
-        for _, r in df_circ.iterrows()
-    ]
-    add_styled_table(
-        s13, ["Circuit", "Volume Mois (HL)", "Poids %", "vs A-1", "vs A-2"], circ_rows,
-        left=0.45, top=1.40, width=12.43, row_height=0.48,
-        col_widths=[3.6, 2.4, 2.0, 2.2, 2.23],
-        right_align_cols={1, 2, 3, 4}, cond_cols={3: "pct", 4: "pct"}, font_size=9.5
-    )
-
-    # 14. DIRECT VS INDIRECT & TYPOLOGIE PDV
-    s14 = s_add(14, "Direct/Indirect & Typologie PDV",
-                "Répartition Ventes Directes vs Indirectes et contribution des 9 typologies PDV",
-                "Pilotage de la couverture aval", "Canaux/FV")
-    tv_rows = [[r["type_vente"], fmt_num(r["hl_n"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct"])] for _, r in df_tv.iterrows()]
-    add_styled_table(
-        s14, ["Type Vente", "Volume (HL)", "Poids %", "vs A-1"], tv_rows,
-        left=0.45, top=1.40, width=5.6, row_height=0.52, col_widths=[1.6, 1.5, 1.2, 1.3],
-        right_align_cols={1, 2, 3}, cond_cols={3: "pct"}, font_size=9.5
-    )
-    tp_rows = [[r["typologie_pdv"], fmt_num(r["hl_n"]), f"{r['poids_n_pct']:.1f}%", fmt_pct(r["vs_a1_pct"])] for _, r in df_typo.iterrows()]
-    add_styled_table(
-        s14, ["Typologie PDV", "Volume (HL)", "Poids %", "vs A-1"], tp_rows,
-        left=6.35, top=1.40, width=6.53, row_height=0.45, col_widths=[1.9, 1.7, 1.4, 1.53],
-        right_align_cols={1, 2, 3}, cond_cols={3: "pct"}, font_size=9.2
-    )
-
-    # 15. PERFORMANCE FORCE DE VENTE - MV & JPM
-    s15 = s_add(15, "Force de Vente — MV",
-                "Performance des Managers des Ventes (MV) et statut JPM sur le mois",
-                "Top 12 MV classés par volume réalisé (HL)", "Canaux/FV")
-    mv_rows = [
-        [r["nom_complet"], r["nom_agence"], r["drv_region"], "Oui" if r["est_jpm"] else "Non",
-         fmt_num(r["volume_hl"]), f"{r['ca_ar']/1e6:,.1f} M", fmt_num(r["nb_commandes"])]
-        for _, r in df_mv.head(12).iterrows()
-    ]
-    add_styled_table(
-        s15, ["Manager des Ventes", "Agence", "DRV", "JPM", "Vol (HL)", "CA (M Ar)", "Commandes"], mv_rows,
-        left=0.45, top=1.35, width=12.43, row_height=0.42,
-        col_widths=[2.4, 2.5, 1.2, 0.9, 1.8, 1.8, 1.83],
-        right_align_cols={4, 5, 6}, font_size=9.0
-    )
-
-    # 16. PERFORMANCE FORCE DE VENTE - CS
-    s16 = s_add(16, "Force de Vente — CS",
-                "Performance des Chefs de Secteur (CS) — Exécution terrain et activation références",
-                "Top 12 CS classés par volume réalisé (HL)", "Canaux/FV")
-    cs_rows = [
-        [r["nom_complet"], r["nom_agence"], r["drv_region"], fmt_num(r["volume_hl"]),
-         f"{r['ca_ar']/1e6:,.1f} M", fmt_num(r["nb_commandes"]), f"{r['nb_refs']:.1f}"]
-        for _, r in df_cs.head(12).iterrows()
-    ]
-    add_styled_table(
-        s16, ["Chef de Secteur", "Agence", "DRV", "Vol (HL)", "CA (M Ar)", "Commandes", "Réf. Moy"], cs_rows,
-        left=0.45, top=1.35, width=12.43, row_height=0.42,
-        col_widths=[2.4, 2.5, 1.2, 1.8, 1.8, 1.5, 1.23],
-        right_align_cols={3, 4, 5, 6}, font_size=9.0
-    )
-
-    # 17. RTM & DÉPLOIEMENT E-LEADER
-    s17 = s_add(17, "Route to Market & e-Leader",
-                "Digitalisation du réseau DS : progression continue des inscrits et actifs e-Leader",
-                "Suivi mensuel du déploiement e-Leader sur les 280 Distributeurs STAR", "RTM & DN")
-    rtm_now = kpi.fact_rtm[kpi.fact_rtm["num_mois"] == kpi.num_mois].iloc[0]
-    add_kpi_cards(s17, [
-        {"label": "Univers DS", "value": f"{int(rtm_now['nb_ds_total'])} DS", "delta": "Réseau national", "positive": None},
-        {"label": "DS Inscrits e-Leader", "value": f"{int(rtm_now['nb_ds_eleader_inscrits'])}", "delta": f"{rtm_now['nb_ds_eleader_inscrits']/rtm_now['nb_ds_total']*100:.1f}% de couverture", "positive": True},
-        {"label": "DS Actifs Mensuels", "value": f"{int(rtm_now['nb_ds_eleader_actifs'])}", "delta": f"{rtm_now['nb_ds_eleader_actifs']/rtm_now['nb_ds_eleader_inscrits']*100:.1f}% taux d'activité", "positive": True},
-        {"label": "Licences Déployées", "value": f"{int(rtm_now['licences_deployees'])}", "delta": "Équipement force de vente DS", "positive": True},
-    ])
-    rtm_rows = [
-        [r["mois"], str(r["nb_ds_total"]), str(r["nb_ds_eleader_inscrits"]), str(r["nb_ds_eleader_actifs"]),
-         f"{r['nb_ds_eleader_actifs']/r['nb_ds_eleader_inscrits']*100:.1f}%", str(r["licences_deployees"])]
-        for _, r in kpi.fact_rtm.tail(8).iterrows()
-    ]
-    add_styled_table(
-        s17, ["Mois 2026", "DS Total", "Inscrits", "Actifs", "Taux Activité", "Licences"], rtm_rows,
-        left=0.45, top=2.65, width=12.43, row_height=0.45,
-        col_widths=[2.2, 2.0, 2.0, 2.0, 2.1, 2.13],
-        right_align_cols={1, 2, 3, 4, 5}, font_size=9.5
-    )
-
-    # 18. PÉNÉTRATION DN, QA/NA & RÉGULARITÉ
-    s18 = s_add(18, "DN, QA/NA & Régularité",
-                f"Bilan pénétration DN à {dn['by_typo']['dn_reelle_pct'].mean():.1f}% et régularité à {dn['by_typo']['regularite_pct'].mean():.1f}%",
-                "Progression hebdomadaire (S36–S48) et qualité d'achat PDV", "RTM & DN")
-    img_dn_m = chart_dn_courbe_hebdo(dn["trend_hebdo"], "mens_dn.png")
-    add_chart_image(s18, img_dn_m, 0.45, 1.40, 6.1, 4.9)
-    img_qa_m = chart_qa_na_regularite(dn["trend_hebdo"], "mens_qa.png")
-    add_chart_image(s18, img_qa_m, 6.75, 1.40, 6.1, 4.9)
-
-    # 19. STOCKS, RUPTURES & TAUX DE SERVICE LOGISTIQUE
-    s19 = s_add(19, "Supply & Stocks",
-                f"Couverture cageots à {stk['couv_cageots_j']:.1f} j • Taux de rupture moyen maîtrisé à {stk['taux_rupture_moy_pct']:.2f}%",
-                f"Stocks usines APY ({fmt_num(stk['stock_apy'])} HL) & DIE ({fmt_num(stk['stock_die'])} HL)", "Supply/DC")
-    img_st_m = chart_stock_cageots(stk["trend_df"], "mens_cag.png")
-    add_chart_image(s19, img_st_m, 0.45, 1.40, 6.4, 4.9)
-    al_rows = [
-        [r["nom_agence"], r["sku_nom"], f"{r['couverture_jours']:.1f} j", f"{r['rupture_pv_hl']:.0f} HL", r["statut_agence"]]
-        for _, r in stk["alertes_df"].head(10).iterrows()
-    ]
-    add_styled_table(
-        s19, ["Agence", "SKU", "Couv.", "Rupt. PV", "Statut"], al_rows,
-        left=7.05, top=1.40, width=5.83, row_height=0.42,
-        col_widths=[1.65, 1.55, 0.8, 0.9, 0.93], right_align_cols={2, 3}, cond_cols={4: "statut"}, font_size=8.6
-    )
-
-    # 20. CRÉDIT CLIENTS - HISTORIQUE N / N-1 / N-2
-    s20 = s_add(20, "Crédit Clients (3 Ans)",
-                "Amélioration structurelle de la durée moyenne de paiement sur 3 exercices",
-                f"Comparatif {kpi.mois_nom} {kpi.annee-2} / {kpi.annee-1} / {kpi.annee}", "Supply/DC")
-    cr_rows = [
-        [str(int(r["annee"])), f"{r['encours_credit_ar']/1e9:.2f} Mds", str(int(r["nb_clients_credit"])),
-         f"{r['duree_moy_paiement_j']:.1f} j", f"{r['poids_ca_pct']:.1f}%", fmt_num(r["hecto_a_credit"]), f"{r['poids_hecto_pct']:.1f}%"]
-        for _, r in cred["comparatif_3ans"].iterrows()
-    ]
-    add_styled_table(
-        s20, ["Exercice", "Encours (Ar)", "Clients Créd.", "Durée Moy.", "Poids CA", "HL à Crédit", "Poids HL"], cr_rows,
-        left=0.45, top=1.35, width=12.43, row_height=0.44,
-        col_widths=[1.4, 2.0, 1.7, 1.7, 1.7, 2.0, 1.93], right_align_cols={1, 2, 3, 4, 5, 6}, font_size=9.5
-    )
-    img_cr_m = chart_credit_evolution(cred["trend_annee"], "mens_cred.png")
-    add_chart_image(s20, img_cr_m, 0.45, 3.25, 12.43, 3.65)
-
-    # 21. DÉCONSIGNATION - BILAN MENSUEL, YTD & 12M GLISSANTS
-    s21 = s_add(21, "Déconsignation Emballages",
-                "Suivi de la déconsignation 12 mois glissants vs cible 95% et plans 1=1",
-                "Tendance annuelle et focus agences sous objectif", "Supply/DC")
-    img_dc_m = chart_deconsignation_12m(dc["trend_12m"], "mens_dc12m.png")
-    add_chart_image(s21, img_dc_m, 0.45, 1.40, 6.4, 4.9)
-    dc_ag_r = [
-        [r["nom_agence"], f"{r['taux_dc_pct']:.1f}%", str(int(r["nb_ds_impactants"])), r["action_1_egal_1"]]
-        for _, r in dc["agences_1_egal_1"].head(9).iterrows()
-    ]
-    add_styled_table(
-        s21, ["Agence", "DC 12M", "DS Imp.", "Action 1=1"], dc_ag_r,
-        left=7.05, top=1.40, width=5.83, row_height=0.46,
-        col_widths=[1.7, 0.85, 0.75, 2.53], right_align_cols={1, 2}, cond_cols={1: "dc"}, font_size=8.4
-    )
-
-    # 22. TRADE MARKETING - ANIMATIONS TERRAIN
-    s22 = s_add(22, "Trade Marketing — Animations",
-                "Bilan des animations terrain : surperformance sur G1, S1 GMS et D30 Resto Premium",
-                f"Opérations promotionnelles et ROI volume sur {kpi.mois_nom} {kpi.annee}", "Trade & M+1")
-    tr_m = kpi.fact_trade[kpi.fact_trade["num_mois"] == kpi.num_mois]
-    tr_r = [
-        [r["circuit"], r["operation"], str(r["nb_anim"]), f"{r['ventes_hl']:.0f}", f"{r['objectif_hl']:.0f}",
-         f"{(r['ventes_hl']/r['objectif_hl']-1)*100:+.1f}%", r["commentaire"]]
-        for _, r in tr_m.iterrows()
-    ]
-    add_styled_table(
-        s22, ["Circuit", "Opération", "Anim.", "Ventes HL", "Obj. HL", "Écart", "Commentaire"], tr_r,
-        left=0.45, top=1.45, width=12.43, row_height=0.62,
-        col_widths=[1.8, 2.7, 0.8, 1.1, 1.1, 1.1, 3.83], right_align_cols={2, 3, 4, 5}, cond_cols={5: "pct"}, font_size=9.0
-    )
-
-    # 23. PEINTURES MURALES
-    s23 = s_add(23, "Visibilité — Peintures Murales",
-                "Déploiement de la visibilité points de vente par agence",
-                f"PDV réalisés, surfaces peintes (m²) et pipeline travaux/BC — {kpi.mois_nom} {kpi.annee}", "Trade & M+1")
-    pm_m = kpi.fact_peintures[kpi.fact_peintures["num_mois"] == kpi.num_mois].merge(
-        kpi.dim_geo[["code_agence", "nom_agence", "drv_region"]], on="code_agence", how="left"
-    ).sort_values("pdv_realises", ascending=False)
-    pm_rows = [
-        [r["nom_agence"], r["drv_region"], str(r["pdv_realises"]), f"{r['m2_realises']:.1f} m²",
-         str(r["pdv_travaux_en_cours"]), str(r["pdv_bc_en_cours"])]
-        for _, r in pm_m.head(13).iterrows()
-    ]
-    add_styled_table(
-        s23, ["Agence", "DRV", "PDV Réalisés", "Surface (m²)", "Travaux En Cours", "BC En Cours"], pm_rows,
-        left=0.45, top=1.35, width=12.43, row_height=0.39,
-        col_widths=[3.0, 1.6, 1.8, 2.0, 2.0, 2.03], right_align_cols={2, 3, 4, 5}, font_size=9.0
-    )
-
-    # 24. PARC FROID (RAF)
-    s24 = s_add(24, "Parc Froid (RAF)",
-                "Pilotage du Parc Froid : placements, moteurs, remise en état et rhabillage",
-                "Avancement mensuel et échéances de déploiement", "Trade & M+1")
-    raf_rows = [
-        [r["categorie"], fmt_num(r["realise"]), r["prochaines_etapes"], r["echeance"]]
-        for _, r in kpi.fact_raf.iterrows()
-    ]
-    add_styled_table(
-        s24, ["Catégorie RAF", "Réalisé", "Prochaines Étapes", "Échéance"], raf_rows,
-        left=0.45, top=1.45, width=12.43, row_height=0.65,
-        col_widths=[2.6, 1.5, 6.33, 2.0], right_align_cols={1}, font_size=9.8
-    )
-
-    # 25. LANCEMENTS PRODUITS & INNOVATIONS
-    s25 = s_add(25, "Lancements & Innovations",
-                "Dynamique des SKUs en lancement : FOSA 50cl CAN, XXL 35cl PET, Booster Cider, Caprice",
-                "Contribution Mois & Cumul YTD des innovations produits", "Trade & M+1")
-    lanc_rows = [
-        [r["sku_nom"], fmt_num(r["hl_mois"]), fmt_num(r["hl_ytd"]), fmt_num(r["hl_ytd_a1"]), fmt_pct(r["vs_a1_ytd_pct"])]
-        for _, r in df_lanc.iterrows()
-    ]
-    add_styled_table(
-        s25, ["SKU Lancement", "Mois (HL)", "YTD N (HL)", "YTD A-1 (HL)", "Évol. YTD"], lanc_rows,
-        left=0.45, top=1.45, width=12.43, row_height=0.62,
-        col_widths=[3.4, 2.2, 2.3, 2.3, 2.23], right_align_cols={1, 2, 3, 4}, cond_cols={4: "pct"}, font_size=10.0
-    )
-
-    # 26. SYNTHÈSE RISQUES & OPPORTUNITÉS
-    s26 = s_add(26, "Risques & Opportunités",
-                "Matrice des leviers de croissance et points de vigilance opérationnels",
-                "Arbitrages pour le dernier mois de l'exercice", "Trade & M+1")
-    add_callout_box(
-        s26, "Opportunités Majeures",
-        [
-            "Haute saison Décembre (+20% à +35% vs moyenne mensuelle) : capter la demande festive.",
-            "Montée en puissance e-Leader et DN des nouveaux formats CAN/PET.",
-            "Valorisation du mix via 1-BIERES Spéciales (FOSA) et 3-ENERGY (XXL).",
-        ],
-        left=0.45, top=1.45, width=6.05, height=4.8, accent_key="KPI_GREEN"
-    )
-    add_callout_box(
-        s26, "Risques & Points de Vigilance",
-        [
-            f"Ruptures localisées sur le Sud ({stk['nb_lignes_rupture']} lignes en alerte) : sécuriser le transport.",
-            "Tension sur le parc cageots en période de pic : discipline stricte sur les retours 1=1.",
-            "Maîtrise de l'encours crédit DS pendant les fêtes de fin d'année.",
-        ],
-        left=6.83, top=1.45, width=6.05, height=4.8, accent_key="STAR_RED"
-    )
-
-    # 27. PERSPECTIVES M+1 (DÉCEMBRE 2026)
-    s27 = s_add(27, "Perspectives M+1",
-               f"Cap sur {MOIS_FR[12 if kpi.num_mois==11 else kpi.num_mois+1]} : Objectif S&OP et préparation haute saison",
-               "Trajectoire prévisionnelle S&OP sur les 12 prochains mois", "Trade & M+1")
-    img_sop_m = chart_sop_12m(df_sop, "mens_sop12.png")
-    add_chart_image(s27, img_sop_m, 0.45, 1.40, 12.43, 5.0)
-
-    # 28. PLAN D'ACTION & CLÔTURE
-    s28 = s_add(28, "Plan d'Action & Clôture",
-               "Feuille de route DCM M+1 — Alignement Commerce, Supply Chain & Trade Marketing",
-               "Priorités d'exécution immédiates pour l'ensemble des DRV", "Trade & M+1")
-    add_callout_box(
-        s28, "Priorités Clés M+1",
-        [
-            "1. Réapprovisionnement prioritaire Sud/Est avant le 10 du mois.",
-            "2. Activation commerciale maximale sur G1, S1 GMS et D30 CHR.",
-            "3. Objectif Déconsignation 12M >= 95.0% sur toutes les DRV.",
-            "4. Finalisation des placements RAF et peintures murales planifiés.",
-        ],
-        left=0.45, top=1.50, width=12.43, height=4.8, accent_key="STAR_DARK"
-    )
-
-    out_path = out_dir / f"Reporting_Mensuel_{kpi.mois_nom}_{kpi.annee}.pptx"
+    if not out_path:
+        out_path = os.path.join(OUTPUT_DIR, f"Reporting_Mensuel_{mois_str}.pptx")
     prs.save(out_path)
-    print(f"[OK] Reporting Mensuel généré : {out_path}")
     return out_path
 
-# ==============================================================================
-# SECTION : streamlit_app.py
-# ==============================================================================
-
-import datetime as dt
-import sys
-from pathlib import Path
-import streamlit as st
-
-# Assure la résolution des imports locaux (racine du dépôt ou sous-dossier star_dcm_reporting/)
-_APP_DIR = Path(__file__).resolve().parent
-for _candidate in (_APP_DIR, _APP_DIR / "star_dcm_reporting"):
-    if (_candidate / "config.py").exists() and str(_candidate) not in sys.path:
-        sys.path.insert(0, str(_candidate))
+# ============================================================================
+# SECTION : STREAMLIT APP
+# ============================================================================
+"""
+Application Streamlit — Cockpit & Générateur Automatisé de Reporting DCM STAR Madagascar.
+Lancement local : streamlit run app.py
+"""
 
 
-# ==============================================================================
-# CONFIGURATION DE LA PAGE
-# ==============================================================================
+
 st.set_page_config(
     page_title="STAR Madagascar — Reporting DCM",
-    page_icon="🍺",
+    page_icon="⭐",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-st.markdown(
-    """
-    <style>
-    .main-header {
-        background: linear-gradient(90deg, #1A1F2B 0%, #B0040E 100%);
-        padding: 1.2rem 1.5rem;
-        border-radius: 10px;
-        color: white;
-        margin-bottom: 1.2rem;
+
+def ensure_data():
+    db_path = os.path.join(DATA_DIR, "dcm_warehouse.db")
+    if not os.path.exists(db_path):
+        with st.spinner("Initialisation du Data Warehouse DCM (génération des données)..."):
+            generate_all()
+
+
+@st.cache_data(show_spinner=False)
+def load_all_kpis(ref_date_str):
+    engine = KPIEngine(ref_date=ref_date_str)
+    return {
+        "codir": engine.get_codir_kpis(),
+        "cocor": engine.get_cocor_kpis(),
+        "mensuel": engine.get_mensuel_kpis(),
     }
-    .main-header h1 { margin: 0; font-size: 1.7rem; }
-    .main-header p { margin: 0.25rem 0 0 0; opacity: 0.9; font-size: 0.95rem; }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
 
 
-@st.cache_data(show_spinner="Chargement du socle de données STAR DCM...")
-def ensure_data_and_load(ref_date_str: str):
-    if not (DATA_DIR / "fact_ventes_journalieres.parquet").exists():
-        generate_all_data()
-    return KPIEngine(ref_date_str=ref_date_str)
+def style_pct_df(df, pct_cols):
+    def color_cell(val):
+        if isinstance(val, (int, float)):
+            if val > 0:
+                return "background-color: #DCFCE7; color: #00843D; font-weight: bold;"
+            elif val < 0:
+                return "background-color: #FEE2E2; color: #E30613; font-weight: bold;"
+        return ""
+    fmt_dict = {c: "{:+.1%}" for c in pct_cols if c in df.columns}
+    styler = df.style.format(fmt_dict, na_rep="-")
+    for c in pct_cols:
+        if c in df.columns:
+            styler = styler.map(color_cell, subset=[c])
+    return styler
 
 
-# ==============================================================================
-# SIDEBAR — PARAMÈTRES & EXPORT PPTX
-# ==============================================================================
-with st.sidebar:
-    st.markdown("### ⚙️ Paramètres de Pilotage")
-    ref_date = st.date_input(
-        "Date d'arrêté",
-        value=dt.date(2026, 11, 30),
-        min_value=dt.date(2024, 1, 1),
-        max_value=dt.date(2026, 11, 30),
-    )
-    ref_date_str = ref_date.strftime("%Y-%m-%d")
+def main():
+    ensure_data()
 
-    if st.button("🔄 Régénérer les données (/data)", use_container_width=True):
-        with st.spinner("Génération du modèle en étoile..."):
-            generate_all_data()
+    # --- SIDEBAR ---
+    with st.sidebar:
+        if os.path.exists(LOGO_SMALL_PATH):
+            st.image(LOGO_SMALL_PATH, width=160)
+        st.title("Pilotage DCM")
+        ref_date = st.date_input("Date de référence", value=pd.to_datetime("2026-11-30"),
+                                 min_value=pd.to_datetime("2024-01-01"),
+                                 max_value=pd.to_datetime("2026-12-31"))
+        ref_str = ref_date.strftime("%Y-%m-%d")
+
+        if st.button("🔄 Régénérer les données synthétiques", use_container_width=True):
+            generate_all()
             st.cache_data.clear()
-        st.success("Données régénérées avec succès !")
+            st.success("Base de données régénérée !")
 
-    st.divider()
-    st.markdown("### 📊 Export Présentations PPTX")
+        st.divider()
+        st.subheader("Export PowerPoint (.pptx)")
+        kpis = load_all_kpis(ref_str)
 
-kpi = ensure_data_and_load(ref_date_str)
-g = kpi.get_global_kpis()
-j = kpi.jours_info
+        if st.button("Générer CODIR (7 slides)", use_container_width=True):
+            path = build_codir(kpis["codir"], ref_date=ref_str)
+            with open(path, "rb") as f:
+                st.download_button("⬇️ Télécharger CODIR.pptx", f, file_name=os.path.basename(path),
+                                   mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                   use_container_width=True)
 
-with st.sidebar:
-    if st.button("📥 Générer CODIR Hebdo (7 slides)", use_container_width=True):
-        p = generate_codir_hebdo(kpi, OUTPUT_DIR)
-        st.download_button("Télécharger CODIR PPTX", data=p.read_bytes(), file_name=p.name, mime="application/vnd.openxmlformats-officedocument.presentationml.presentation", use_container_width=True)
+        if st.button("Générer COCOR (17 slides)", use_container_width=True):
+            path = build_cocor(kpis["cocor"], ref_date=ref_str)
+            with open(path, "rb") as f:
+                st.download_button("⬇️ Télécharger COCOR.pptx", f, file_name=os.path.basename(path),
+                                   mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                   use_container_width=True)
 
-    if st.button("📥 Générer COCOR DCM (17 slides)", use_container_width=True):
-        p = generate_cocor(kpi, OUTPUT_DIR)
-        st.download_button("Télécharger COCOR PPTX", data=p.read_bytes(), file_name=p.name, mime="application/vnd.openxmlformats-officedocument.presentationml.presentation", use_container_width=True)
+        if st.button("Générer Mensuel (28 slides)", use_container_width=True):
+            path = build_mensuel(kpis["mensuel"], kpis["codir"], ref_date=ref_str)
+            with open(path, "rb") as f:
+                st.download_button("⬇️ Télécharger Mensuel.pptx", f, file_name=os.path.basename(path),
+                                   mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                                   use_container_width=True)
 
-    if st.button("📥 Générer Mensuel (28 slides)", use_container_width=True):
-        p = generate_mensuel(kpi, OUTPUT_DIR)
-        st.download_button("Télécharger Mensuel PPTX", data=p.read_bytes(), file_name=p.name, mime="application/vnd.openxmlformats-officedocument.presentationml.presentation", use_container_width=True)
+    # --- EN-TÊTE ---
+    st.markdown(f"<h1 style='color:#E30613; margin-bottom:0;'>STAR Madagascar — Direction Commerciale</h1>", unsafe_allow_html=True)
+    st.caption(f"Outil de reporting automatisé DCM (CODIR · COCOR · Reporting Mensuel) | Situation au **{ref_str}**")
+
+    tab_codir, tab_cocor, tab_mensuel, tab_data = st.tabs([
+        "📊 CODIR / Revue Hebdo",
+        "🎯 COCOR DCM",
+        "📅 Reporting Mensuel",
+        "🗄️ Explorateur Data Warehouse",
+    ])
+
+    # =========================================================================
+    # ONGLET 1 : CODIR HEBDO
+    # =========================================================================
+    with tab_codir:
+        h = kpis["codir"]["header"]
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("Réalisé Mois", f"{h['real_total']:,.0f} hl".replace(",", " "), f"{h['trav']}/{h['total_j']} j")
+        c2.metric("Extrap° Ventes", f"{h['extrap_total']:,.0f} hl".replace(",", " "), f"{h['vs_a1']:+.1%} vs A-1")
+        c3.metric("Budget R0", f"{h['bu_total']:,.0f} hl".replace(",", " "), f"{h['vs_bu']:+.1%} vs R0")
+        c4.metric("Cadence Jour", f"{h['real_jour']:,.0f} hl/j".replace(",", " "), f"{h['pct_pdr_j']:+.1%} vs PDR")
+        c5.metric("Prix Moyen", f"{h['prix_moy']:,.0f} Ar/hl".replace(",", " "))
+
+        col_l, col_r = st.columns([1.1, 1.2])
+        with col_l:
+            st.subheader("Ventes par Segment")
+            st.dataframe(style_pct_df(kpis["codir"]["df_seg"], ["vs BU R0", "vs A-1", "vs A-2"]), use_container_width=True)
+            st.subheader("Ventes par DRV")
+            st.dataframe(style_pct_df(kpis["codir"]["df_drv"], ["vs A-1", "vs A-2", "% BU"]), use_container_width=True)
+        with col_r:
+            st.subheader("Ventes par Agence")
+            st.dataframe(style_pct_df(kpis["codir"]["df_ag"], ["vs A-1", "vs A-2", "% BU"]), use_container_width=True, height=520)
+
+        st.divider()
+        col_dc, col_rup, col_cred = st.columns(3)
+        with col_dc:
+            st.subheader("Suivi Emballages (D/C)")
+            dc = kpis["codir"]["dc_summary"]
+            for per, lbl in [("MOIS", "Mois"), ("CUMUL_ANNEE", "Cumul Année"), ("12_MOIS_GLISSANT", "12 Mois Glissants")]:
+                d = dc.get(per, {"taux_dc_pct": 0, "ecart_dc_btls": 0})
+                st.metric(lbl, f"{d['taux_dc_pct']:.1f}%", f"{d['ecart_dc_btls']:+,.0f} btls".replace(",", " "))
+        with col_rup:
+            st.subheader("Suivi Ruptures")
+            st.dataframe(kpis["codir"]["rup_ag"], use_container_width=True)
+        with col_cred:
+            st.subheader("Suivi Crédit (N vs N-1 / N-2)")
+            st.dataframe(kpis["codir"]["credit"], use_container_width=True)
+
+    # =========================================================================
+    # ONGLET 2 : COCOR
+    # =========================================================================
+    with tab_cocor:
+        cd = kpis["cocor"]["countdown"]
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Compte à Rebours", f"{cd['reste_j']} j restants", f"{cd['trav']}/{cd['total_j']} j travaillés")
+        k2.metric("Cumul Réalisé YTD", f"{cd['cumul_real']:,.0f} hl".replace(",", " "), f"{cd['pct_annuel']:.1%} de l'objectif")
+        k3.metric("Atterrissage Projeté", f"{cd['atterrissage']:,.0f} hl".replace(",", " "), f"Obj: {cd['obj_annuel']:,.0f} hl".replace(",", " "))
+        k4.metric("Cap Mois en cours", f"{cd['real_mois']:,.0f} hl".replace(",", " "), f"{cd['pct_mois']:.1%} du cap")
+
+        st.subheader("Situation MIX / Segment")
+        img_mix = plot_mix_bars(kpis["cocor"]["df_mix"])
+        st.image(img_mix, use_container_width=True)
+        st.dataframe(kpis["cocor"]["df_mix"], use_container_width=True)
+
+        st.subheader("Évolution DN & QA/NA en Cols")
+        dn_all = kpis["cocor"]["dn_all"]
+        c_sku, c_typo = st.columns(2)
+        sel_sku = c_sku.selectbox("SKU", sorted(dn_all["sku_id"].unique()))
+        sel_typo = c_typo.selectbox("Typologie PDV", sorted(dn_all["typologie_pdv"].unique()))
+        sub_dn = dn_all[(dn_all["sku_id"] == sel_sku) & (dn_all["typologie_pdv"] == sel_typo)].sort_values("semaine_iso")
+        g1, g2 = st.columns(2)
+        g1.image(plot_dn_combo(sub_dn, f"Volume & DN (%) — {sel_sku} ({sel_typo})", "st_dn.png"), use_container_width=True)
+        g2.image(plot_qana_line(sub_dn, f"QA / NA (cols) — {sel_sku} ({sel_typo})", "st_qana.png"), use_container_width=True)
+
+        st.subheader("Stock Energy Critique / Rupture")
+        st.dataframe(kpis["cocor"]["st_en"][kpis["cocor"]["st_en"]["statut_agence"] != "OK"], use_container_width=True)
+
+    # =========================================================================
+    # ONGLET 3 : REPORTING MENSUEL
+    # =========================================================================
+    with tab_mensuel:
+        m = kpis["mensuel"]
+        st.subheader("Historique Long Terme (1993–2026)")
+        st.image(plot_historique_1993_2026(m["hist_m"], "st_hist.png"), use_container_width=True)
+
+        col_m1, col_m2 = st.columns([1.3, 1])
+        with col_m1:
+            st.subheader("Synthèse par Segment (Mois)")
+            st.dataframe(style_pct_df(m["seg_mois"], ["% A-1", "% Bud", "% A-2"]), use_container_width=True)
+        with col_m2:
+            st.subheader("Ventes Journalières (hl)")
+            st.image(plot_ventes_journalieres(m["v_daily"], "st_daily.png"), use_container_width=True)
+
+        st.subheader("Stock Moyen Cageots & e-Leader")
+        c_st1, c_st2 = st.columns(2)
+        c_st1.image(plot_stock_cageots(m["st_cage"], "st_cage.png"), use_container_width=True)
+        c_st2.image(plot_eleader_tendance(m["eleader"], "st_el.png"), use_container_width=True)
+
+        c_tr1, c_tr2 = st.columns(2)
+        with c_tr1:
+            st.subheader("Peintures Murales")
+            st.image(plot_peintures_murales(m["peintures"], "st_pm.png"), use_container_width=True)
+        with c_tr2:
+            st.subheader("Gestion Parc Froid (RAF)")
+            st.dataframe(m["raf"], use_container_width=True)
+
+    # =========================================================================
+    # ONGLET 4 : EXPLORATEUR DATA WAREHOUSE
+    # =========================================================================
+    with tab_data:
+        st.subheader("Tables du Data Warehouse (`data/*.csv`)")
+        csv_files = sorted([f for f in os.listdir(DATA_DIR) if f.endswith(".csv")])
+        sel_tbl = st.selectbox("Choisir une table", csv_files)
+        df_tbl = pd.read_csv(os.path.join(DATA_DIR, sel_tbl))
+        st.write(f"**{sel_tbl}** — {len(df_tbl):,} lignes × {len(df_tbl.columns)} colonnes")
+        st.dataframe(df_tbl.head(200), use_container_width=True)
+        st.download_button(f"⬇️ Télécharger {sel_tbl}", df_tbl.to_csv(index=False).encode("utf-8-sig"),
+                           file_name=sel_tbl, mime="text/csv")
 
 
-# ==============================================================================
-# EN-TÊTE & KPIs PRINCIPAUX
-# ==============================================================================
-st.markdown(
-    f"""
-    <div class="main-header">
-        <h1>STAR Madagascar — Pilotage Commercial DCM</h1>
-        <p>Situation au {kpi.ref_date.strftime('%d/%m/%Y')} ({kpi.semaine_iso}) • Jours ouvrés : {j['jours_travailles']} / {j['jours_ouvres_mois']} ({j['avancement_temps_pct']:.1f}%)</p>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-c1, c2, c3, c4 = st.columns(4)
-c1.metric(f"Volume {kpi.mois_nom}", f"{g['hl_mois']:,.0f} HL".replace(",", " "), f"{g['vs_a1_mois_pct']:+.1f}% vs A-1")
-c2.metric("Extrapolation Mois", f"{g['extrap_mois']:,.0f} HL".replace(",", " "), f"{g['extrap_vs_r0_pct']:+.1f}% vs R0")
-c3.metric("Cumul YTD", f"{g['hl_ytd']/1e6:.2f} M HL", f"{g['vs_a1_ytd_pct']:+.1f}% vs A-1")
-c4.metric("CA Mois", f"{g['ca_mois_milliard']:.1f} Mds Ar", f"YTD : {g['ca_ytd_milliard']:.1f} Mds Ar")
-
-# ==============================================================================
-# ONGLETS ANALYTIQUES
-# ==============================================================================
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
-    "📈 Ventes & S&OP",
-    "🗺️ Segments, DRV & Agences",
-    "🎯 DN, QA/NA & Régularité",
-    "📦 Supply & Ruptures",
-    "♻️ Déconsignation & Crédit",
-])
-
-with tab1:
-    col_a, col_b = st.columns(2)
-    with col_a:
-        st.subheader("Tendance Journalière & Extrapolation")
-        st.image(chart_ventes_journalieres(kpi.get_daily_sales_series(), g["r0_mois"], "st_daily.png"), use_container_width=True)
-    with col_b:
-        st.subheader("Saisonnalité 2024–2026")
-        st.image(chart_saisonnalite_3ans(kpi.ventes_enr, "st_sais.png"), use_container_width=True)
-
-    st.subheader("Prévisions S&OP 12 Mois Glissants")
-    st.image(chart_sop_12m(kpi.get_sop_12m_rolling(), "st_sop12.png"), use_container_width=True)
-
-    st.subheader("Historique Long Terme (1993–2026)")
-    st.image(chart_historique_1993_2026(kpi.get_historique_annuel(), "st_hist.png"), use_container_width=True)
-
-with tab2:
-    col1, col2 = st.columns([1, 1.2])
-    df_seg = kpi.get_breakdown("segment", "MOIS")
-    with col1:
-        st.subheader("Mix par Segment")
-        st.image(chart_segment_bars(df_seg, "st_seg.png"), use_container_width=True)
-    with col2:
-        st.subheader("Tableau Segments (Mois)")
-        st.dataframe(df_seg[["segment", "hl_n", "poids_n_pct", "vs_a1_pct", "vs_r0_pct", "ecart_mix_pts"]].round(2), use_container_width=True)
-
-    st.subheader("Performance des 17 Agences (Mois)")
-    df_ag = kpi.get_breakdown("code_agence", "MOIS").merge(kpi.dim_geo[["code_agence", "nom_agence", "drv_region"]], on="code_agence")
-    st.dataframe(df_ag[["nom_agence", "drv_region", "hl_n", "poids_n_pct", "vs_a1_pct", "vs_r0_pct"]].round(2), use_container_width=True)
-
-with tab3:
-    dn = kpi.get_dn_summary()
-    col_d1, col_d2 = st.columns(2)
-    with col_d1:
-        st.subheader("Courbe DN Cumulative Hebdomadaire")
-        st.image(chart_dn_courbe_hebdo(dn["trend_hebdo"], "st_dn.png"), use_container_width=True)
-    with col_d2:
-        st.subheader("QA/NA & Taux de Régularité")
-        st.image(chart_qa_na_regularite(dn["trend_hebdo"], "st_qa.png"), use_container_width=True)
-    st.subheader(f"Détail par Typologie PDV ({dn['latest_week']})")
-    st.dataframe(dn["by_typo"].round(2), use_container_width=True)
-
-with tab4:
-    stk = kpi.get_stocks_summary()
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Stock APY", f"{stk['stock_apy']:,.0f} HL".replace(",", " "))
-    k2.metric("Stock DIE", f"{stk['stock_die']:,.0f} HL".replace(",", " "))
-    k3.metric("Parc Cageots", f"{stk['stock_cageots']:,.0f}".replace(",", " "), f"{stk['couv_cageots_j']:.1f} j")
-    k4.metric("Ruptures PV", f"{stk['rupture_pv_total_hl']:,.0f} HL".replace(",", " "), f"{stk['nb_lignes_rupture']} ruptures")
-
-    st.image(chart_stock_cageots(stk["trend_df"], "st_cag.png"), use_container_width=True)
-    st.subheader("Alertes Stocks Critiques & Ruptures")
-    st.dataframe(stk["alertes_df"][["nom_agence", "drv_region", "sku_nom", "stock_restant_ag", "couverture_jours", "prevision_arrivee_jours", "statut_agence"]], use_container_width=True)
-
-with tab5:
-    dc = kpi.get_deconsignation_summary()
-    cred = kpi.get_credit_summary()
-    c_dc, c_cr = st.columns(2)
-    with c_dc:
-        st.subheader("Déconsignation 12 Mois Glissants")
-        st.image(chart_deconsignation_12m(dc["trend_12m"], "st_dc.png"), use_container_width=True)
-    with c_cr:
-        st.subheader("Évolution Crédit Clients")
-        st.image(chart_credit_evolution(cred["trend_annee"], "st_cred.png"), use_container_width=True)
-    st.subheader("Plans d'Action 1=1 par Agence")
-    st.dataframe(dc["agences_1_egal_1"][["nom_agence", "drv_region", "taux_dc_pct", "ecart_dc_cols", "nb_ds_impactants", "action_1_egal_1"]], use_container_width=True)
+if __name__ == "__main__":
+    main()
