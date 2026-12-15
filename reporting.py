@@ -37,8 +37,20 @@ CHARTS_DIR = os.path.join(BASE_DIR, "charts")
 OUTPUT_DIR = os.path.join(BASE_DIR, "output")
 ASSETS_DIR = os.path.join(BASE_DIR, "assets")
 
+def resolve_star_logo():
+    for cand in [
+        os.path.join(BASE_DIR, "STAR.png"),
+        os.path.join(BASE_DIR, "star.png"),
+        os.path.join(ASSETS_DIR, "STAR.png"),
+        os.path.join(ASSETS_DIR, "logo_star_small.png"),
+    ]:
+        if os.path.exists(cand):
+            return cand
+    return None
+
 LOGO_COVER_PATH = os.path.join(ASSETS_DIR, "logo_star_cover.png")
-LOGO_SMALL_PATH = os.path.join(ASSETS_DIR, "logo_star_small.png")
+LOGO_SMALL_PATH = resolve_star_logo() or os.path.join(ASSETS_DIR, "logo_star_small.png")
+UPLOADED_MEDIA_DIR = os.path.join(BASE_DIR, "uploaded_media")
 
 # --- Dimensions Slide 16:9 Widescreen ---
 SLIDE_WIDTH_IN = 13.333
@@ -1110,15 +1122,30 @@ def new_presentation():
 
 def add_star_cover(prs, title, subtitle):
     slide = prs.slides.add_slide(prs.slide_layouts[6])
-    if os.path.exists(LOGO_COVER_PATH):
-        slide.shapes.add_picture(LOGO_COVER_PATH, Inches(0), Inches(0),
-                                 width=Inches(SLIDE_WIDTH_IN), height=Inches(SLIDE_HEIGHT_IN))
-    else:
-        bg = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(SLIDE_WIDTH_IN / 2), Inches(0),
-                                    Inches(SLIDE_WIDTH_IN / 2), Inches(SLIDE_HEIGHT_IN))
-        bg.fill.solid()
-        bg.fill.fore_color.rgb = STAR_RED
-        bg.line.fill.background()
+    # Moitié gauche blanche + moitié droite Rouge STAR
+    bg_l = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0), Inches(0),
+                                  Inches(SLIDE_WIDTH_IN / 2), Inches(SLIDE_HEIGHT_IN))
+    bg_l.fill.solid()
+    bg_l.fill.fore_color.rgb = WHITE
+    bg_l.line.fill.background()
+
+    bg = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(SLIDE_WIDTH_IN / 2), Inches(0),
+                                Inches(SLIDE_WIDTH_IN / 2), Inches(SLIDE_HEIGHT_IN))
+    bg.fill.solid()
+    bg.fill.fore_color.rgb = STAR_RED
+    bg.line.fill.background()
+
+    logo_path = resolve_star_logo()
+    if logo_path and os.path.exists(logo_path):
+        slide.shapes.add_picture(logo_path, Inches(0.85), Inches(2.1), width=Inches(4.8))
+    tb_sl = slide.shapes.add_textbox(Inches(0.85), Inches(4.2), Inches(5.0), Inches(0.9))
+    tf_sl = tb_sl.text_frame
+    tf_sl.word_wrap = True
+    p_sl = tf_sl.paragraphs[0]
+    p_sl.text = "FIÈREMENT MALAGASY\nDEPUIS 1953"
+    p_sl.font.name = "Calibri"
+    p_sl.font.size = Pt(18)
+    p_sl.font.color.rgb = DARK_TEXT
 
     tb = slide.shapes.add_textbox(Inches(7.0), Inches(2.6), Inches(5.8), Inches(2.5))
     tf = tb.text_frame
@@ -1140,9 +1167,17 @@ def add_star_cover(prs, title, subtitle):
 
 
 def add_star_header(slide, title, subtitle=None, active_tab=None):
-    # Logo STAR en haut à gauche
-    if os.path.exists(LOGO_SMALL_PATH):
-        slide.shapes.add_picture(LOGO_SMALL_PATH, Inches(0.25), Inches(0.12), height=Inches(0.42))
+    # Logo STAR en haut à gauche + www.star.mg en haut à droite
+    _logo = resolve_star_logo()
+    if _logo and os.path.exists(_logo):
+        slide.shapes.add_picture(_logo, Inches(0.25), Inches(0.12), height=Inches(0.42))
+    tb_web = slide.shapes.add_textbox(Inches(11.9), Inches(0.14), Inches(1.2), Inches(0.28))
+    p_web = tb_web.text_frame.paragraphs[0]
+    p_web.text = "www.star.mg"
+    p_web.alignment = PP_ALIGN.RIGHT
+    p_web.font.size = Pt(8.5)
+    p_web.font.bold = True
+    p_web.font.color.rgb = DARK_TEXT
 
     # Barre de navigation 6 onglets pour le Reporting Mensuel
     top_title = 0.55 if active_tab else 0.22
@@ -1426,20 +1461,38 @@ def build_codir(kpis, ref_date="2026-11-30", out_path=None):
     # --- SLIDE 4 : TF Marketing – Trade Marketing ---
     s4 = prs.slides.add_slide(prs.slide_layouts[6])
     add_star_header(s4, "TF Marketing – Trade Marketing", f"Campagnes & Visibilité marques — {mois_label}")
-    for i, (brand, desc) in enumerate([
-        ("TF THB", "Activation Foot ny Fiarahana • Visibilité CHR & Épi-bars • Dotations terrain"),
-        ("TF WOCO / BOOSTER", "Campagne digitale & PLV points de vente Modern Trade • Focus canette"),
-        ("TF BEAUFORT", "Bannières & animations dégustation CHR premium • Objectif rétention"),
-    ]):
-        add_kpi_card(s4, 0.55 + i * 4.2, 1.8, 3.8, 4.2, brand, "CAMPAGNE ACTIVE", desc, border_color=STAR_RED)
+    tf_slots = [
+        ("tf_thb", "TF THB", "Activation Foot ny Fiarahana • Visibilité CHR & Épi-bars"),
+        ("tf_woco", "TF WOCO / BOOSTER", "Campagne digitale & PLV points de vente Modern Trade"),
+        ("tf_beaufort", "TF BEAUFORT", "Bannières & animations dégustation CHR premium"),
+    ]
+    for i, (key, brand, desc) in enumerate(tf_slots):
+        img_p = get_uploaded_media(key)
+        if img_p:
+            s4.shapes.add_picture(img_p[0], Inches(0.55 + i * 4.2), Inches(1.55), width=Inches(3.8), height=Inches(4.1))
+            tb_b = s4.shapes.add_textbox(Inches(0.55 + i * 4.2), Inches(5.75), Inches(3.8), Inches(0.45))
+            pb = tb_b.text_frame.paragraphs[0]
+            pb.text = brand
+            pb.alignment = PP_ALIGN.CENTER
+            pb.font.size = Pt(13)
+            pb.font.bold = True
+            pb.font.color.rgb = DARK_TEXT
+        else:
+            add_kpi_card(s4, 0.55 + i * 4.2, 1.8, 3.8, 4.2, brand, "CAMPAGNE ACTIVE", desc, border_color=STAR_RED)
 
     # --- SLIDE 5 : Événements semaine passée ---
     s5 = prs.slides.add_slide(prs.slide_layouts[6])
     add_star_header(s5, "Événements semaine passée", "Synthèse des activations terrain & événements partenaires")
-    add_kpi_card(s5, 0.6, 1.6, 5.8, 4.5, "ÉVÉNEMENTS GRAND PUBLIC", "Animations Régionales",
-                 "Déploiement podiums & sonorisation sur axes stratégiques (Tanà, Tamatave, Majunga).", border_color=STAR_GREEN)
-    add_kpi_card(s5, 6.8, 1.6, 5.8, 4.5, "ACTIVATIONS RÉSEAU", "Tournées Mixtes MV / CS",
-                 "Accompagnement terrain sur l'ouverture de nouveaux PDV et récupération emballages.", border_color=STAR_BLUE)
+    ev_imgs = get_uploaded_media("events")
+    if ev_imgs:
+        for idx, p_img in enumerate(ev_imgs[:4]):
+            col_i, row_i = idx % 2, idx // 2
+            s5.shapes.add_picture(p_img, Inches(0.55 + col_i * 6.2), Inches(1.35 + row_i * 2.8), width=Inches(5.9), height=Inches(2.6))
+    else:
+        add_kpi_card(s5, 0.6, 1.6, 5.8, 4.5, "ÉVÉNEMENTS GRAND PUBLIC", "Animations Régionales",
+                     "Déploiement podiums & sonorisation sur axes stratégiques (Tanà, Tamatave, Majunga).", border_color=STAR_GREEN)
+        add_kpi_card(s5, 6.8, 1.6, 5.8, 4.5, "ACTIVATIONS RÉSEAU", "Tournées Mixtes MV / CS",
+                     "Accompagnement terrain sur l'ouverture de nouveaux PDV et récupération emballages.", border_color=STAR_BLUE)
 
     # --- SLIDE 6 : DIVERS ---
     s6 = prs.slides.add_slide(prs.slide_layouts[6])
@@ -1815,7 +1868,9 @@ def build_mensuel(kpis_m, kpis_codir, ref_date="2026-11-30", out_path=None):
     anim_rows = [[r["circuit"], r["operation"], str(int(r["nb_anim"])), fmt_int(r["ventes_hl"]),
                   fmt_int(r["objectif_hl"]), f"{r['ventes_hl']/max(r['objectif_hl'],1)*100:.0f}%", r["commentaire"]]
                  for _, r in anim.iterrows()]
-    add_styled_table(s14, 0.4, 1.3, 12.5, 4.5,
+    anim_imgs = get_uploaded_media("anim_photos")
+    if anim_imgs:
+        add_styled_table(s14, 0.4, 1.3, 8.6, 4.5,
                      ["Circuit", "Opération", "Anim", "Ventes", "Objectif", "Taux", "Commentaires"],
                      anim_rows, col_widths=[1.0, 1.8, 0.8, 1.2, 1.2, 0.9, 5.6], font_size=9.0)
 
@@ -1827,7 +1882,11 @@ def build_mensuel(kpis_m, kpis_codir, ref_date="2026-11-30", out_path=None):
     p_rows = [[r["code_agence"], str(int(r["pdv_realises"])), fmt_int(r["m2_realises"]),
                str(int(r["pdv_travaux_en_cours"])), str(int(r["pdv_bc_en_cours"]))]
               for _, r in kpis_m["peintures"].iterrows()]
-    add_styled_table(s15, 7.6, 1.4, 5.3, 4.5,
+    pm_imgs = get_uploaded_media("peintures_photos")
+    if pm_imgs:
+        for idx, p_img in enumerate(pm_imgs[:2]):
+            s15.shapes.add_picture(p_img, Inches(7.6 + idx * 2.7), Inches(4.65), width=Inches(2.55), height=Inches(2.15))
+    add_styled_table(s15, 7.6, 1.4, 5.3, 3.0,
                      ["Agence", "PDV", "m²", "Travaux", "BC en cours"],
                      p_rows, col_widths=[1.2, 0.9, 1.1, 1.0, 1.1], font_size=9.0)
 
@@ -1836,7 +1895,9 @@ def build_mensuel(kpis_m, kpis_codir, ref_date="2026-11-30", out_path=None):
     add_star_header(s16, "Gestion Parc Froid (RAF) — Situation & Déploiement", active_tab="ACTIVITES COMMERCIALES")
     raf_rows = [[r["categorie"], r["realise"], r["prochaines_etapes"], r["echeance"]]
                 for _, r in kpis_m["raf"].iterrows()]
-    add_styled_table(s16, 0.4, 1.4, 12.5, 4.8,
+    raf_imgs = get_uploaded_media("raf_photos")
+    if raf_imgs:
+        add_styled_table(s16, 0.4, 1.4, 8.6, 4.8,
                      ["Sujet", "Réalisé", "Prochaines étapes", "Échéance"],
                      raf_rows, col_widths=[2.5, 3.5, 4.7, 1.8], font_size=9.5)
 
@@ -1959,19 +2020,154 @@ def style_pct_df(df, pct_cols):
     return styler
 
 
+
+ALL_TABLES = [
+    "dim_temps", "dim_geographie", "dim_produit", "dim_canal_client", "dim_force_vente",
+    "fact_ventes_journalieres", "fact_objectifs_sop", "fact_historique_mensuel",
+    "fact_deconsignation", "fact_stocks_ruptures", "fact_credit_clients",
+    "fact_dn_penetration", "fact_activites_eleader", "fact_activites_animations",
+    "fact_activites_peintures", "fact_activites_parc_froid",
+]
+
+
+def get_uploaded_media(slot_key):
+    """Retourne la liste des chemins d'images uploadées pour un slot donné."""
+    slot_dir = os.path.join(UPLOADED_MEDIA_DIR, slot_key)
+    if not os.path.exists(slot_dir):
+        return []
+    files = sorted([
+        os.path.join(slot_dir, f) for f in os.listdir(slot_dir)
+        if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+    ])
+    return files
+
+
+def save_uploaded_media(slot_key, uploaded_files):
+    """Enregistre les images uploadées dans uploaded_media/<slot_key>/."""
+    slot_dir = os.path.join(UPLOADED_MEDIA_DIR, slot_key)
+    os.makedirs(slot_dir, exist_ok=True)
+    for old in os.listdir(slot_dir):
+        os.remove(os.path.join(slot_dir, old))
+    saved = []
+    for idx, uf in enumerate(uploaded_files):
+        ext = os.path.splitext(uf.name)[1].lower() or ".png"
+        dest = os.path.join(slot_dir, f"{slot_key}_{idx+1}{ext}")
+        with open(dest, "wb") as f:
+            f.write(uf.getbuffer())
+        saved.append(dest)
+    return saved
+
+
+def build_excel_template_bytes():
+    """Exporte un classeur Excel multi-onglets contenant les 16 tables avec les colonnes exactes."""
+    ensure_data()
+    buf = io.BytesIO()
+    conn = sqlite3.connect(os.path.join(DATA_DIR, "dcm_warehouse.db"))
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        for tbl in ALL_TABLES:
+            df = pd.read_sql(f"SELECT * FROM {tbl}", conn)
+            if tbl == "fact_ventes_journalieres" and len(df) > 5000:
+                df = df.tail(5000)
+            df.to_excel(writer, sheet_name=tbl[:31], index=False)
+    conn.close()
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def ingest_uploaded_files(uploaded_files):
+    """Importe des fichiers Excel (.xlsx/.xls) ou CSV et met à jour data/*.csv + dcm_warehouse.db."""
+    ensure_data()
+    sheet_map = {t[:31].lower(): t for t in ALL_TABLES}
+    name_map = {t.lower(): t for t in ALL_TABLES}
+    conn = sqlite3.connect(os.path.join(DATA_DIR, "dcm_warehouse.db"))
+    updated = []
+
+    for uf in uploaded_files:
+        fname = uf.name.lower()
+        stem = os.path.splitext(fname)[0]
+        if fname.endswith(".csv"):
+            target = name_map.get(stem)
+            if target:
+                df_new = pd.read_csv(uf)
+                if "date" in df_new.columns:
+                    df_new["date"] = pd.to_datetime(df_new["date"]).dt.strftime("%Y-%m-%d")
+                if "date_situation" in df_new.columns:
+                    df_new["date_situation"] = pd.to_datetime(df_new["date_situation"]).dt.strftime("%Y-%m-%d")
+                df_new.to_csv(os.path.join(DATA_DIR, f"{target}.csv"), index=False, encoding="utf-8-sig")
+                df_new.to_sql(target, conn, if_exists="replace", index=False)
+                updated.append(f"{target} ({len(df_new):,} lignes)")
+        else:
+            xls = pd.ExcelFile(uf)
+            for sname in xls.sheet_names:
+                target = sheet_map.get(sname.lower())
+                if not target and len(xls.sheet_names) == 1:
+                    target = name_map.get(stem)
+                if target:
+                    df_new = pd.read_excel(xls, sheet_name=sname)
+                    if "date" in df_new.columns:
+                        df_new["date"] = pd.to_datetime(df_new["date"]).dt.strftime("%Y-%m-%d")
+                    if "date_situation" in df_new.columns:
+                        df_new["date_situation"] = pd.to_datetime(df_new["date_situation"]).dt.strftime("%Y-%m-%d")
+                    df_new.to_csv(os.path.join(DATA_DIR, f"{target}.csv"), index=False, encoding="utf-8-sig")
+                    df_new.to_sql(target, conn, if_exists="replace", index=False)
+                    updated.append(f"{target} ({len(df_new):,} lignes)")
+    conn.close()
+    return updated
+
 def main():
     ensure_data()
 
     # --- SIDEBAR ---
     with st.sidebar:
-        if os.path.exists(LOGO_SMALL_PATH):
-            st.image(LOGO_SMALL_PATH, width=160)
+        _logo_sb = resolve_star_logo()
+        if _logo_sb and os.path.exists(_logo_sb):
+            st.image(_logo_sb, width=180)
         st.title("Pilotage DCM")
         ref_date = st.date_input("Date de référence", value=pd.to_datetime("2026-11-30"),
                                  min_value=pd.to_datetime("2024-01-01"),
                                  max_value=pd.to_datetime("2026-12-31"))
         ref_str = ref_date.strftime("%Y-%m-%d")
 
+        st.divider()
+        st.subheader("📂 1. Données Excel / CSV")
+        up_files = st.file_uploader(
+            "Classeur multi-onglets ou fichiers individuels",
+            type=["xlsx", "xls", "csv"],
+            accept_multiple_files=True,
+        )
+        if up_files and st.button("📥 Importer les données", type="primary", use_container_width=True):
+            with st.spinner("Mise à jour du Data Warehouse DCM..."):
+                upd = ingest_uploaded_files(up_files)
+                st.cache_data.clear()
+            if upd:
+                st.success("Tables mises à jour : " + ", ".join(upd))
+            else:
+                st.warning("Aucun onglet/fichier reconnu. Téléchargez le modèle ci-dessous.")
+
+        st.download_button(
+            "📄 Télécharger Modèle Excel (.xlsx)",
+            data=build_excel_template_bytes(),
+            file_name="Modele_Donnees_STAR_DCM.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
+
+        with st.expander("🖼️ 2. Visuels & Photos (optionnel)"):
+            for slot_k, slot_lbl, multi in [
+                ("tf_thb", "CODIR S4 — Visuel TF THB", False),
+                ("tf_woco", "CODIR S4 — Visuel TF WOCO/Booster", False),
+                ("tf_beaufort", "CODIR S4 — Visuel TF Beaufort", False),
+                ("events", "CODIR S5 — Photos Événements (max 4)", True),
+                ("anim_photos", "Mensuel S14 — Photos Animations (max 2)", True),
+                ("peintures_photos", "Mensuel S15 — Photos Peintures (max 2)", True),
+                ("raf_photos", "Mensuel S16 — Photos Parc Froid RAF (max 2)", True),
+            ]:
+                imgs = st.file_uploader(slot_lbl, type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=multi, key=f"up_{slot_k}")
+                if imgs:
+                    save_uploaded_media(slot_k, imgs if isinstance(imgs, list) else [imgs])
+                    st.caption(f"✓ {slot_lbl} chargé")
+
+        st.divider()
         if st.button("🔄 Régénérer les données synthétiques", use_container_width=True):
             generate_all()
             st.cache_data.clear()
