@@ -6,8 +6,15 @@ Lancement local : streamlit run streamlit_app.py
 """
 
 import datetime
+import sys
 from pathlib import Path
 import streamlit as st
+
+# Assure la résolution des imports locaux (racine du dépôt ou sous-dossier star_dcm_reporting/)
+_APP_DIR = Path(__file__).resolve().parent
+for _candidate in (_APP_DIR, _APP_DIR / "star_dcm_reporting"):
+    if (_candidate / "config.py").exists() and str(_candidate) not in sys.path:
+        sys.path.insert(0, str(_candidate))
 
 from config import DATA_DIR, OUTPUT_DIR
 from data_generator import generate_all_data
@@ -67,7 +74,6 @@ def ensure_data_and_load(ref_date_str: str):
 # SIDEBAR — PARAMÈTRES & EXPORT PPTX
 # ==============================================================================
 with st.sidebar:
-    st.image("https://upload.wikimedia.org/wikipedia/commons/thumb/4/4e/Blank.svg/1px-Blank.svg.png", width=1)
     st.markdown("### ⚙️ Paramètres de Pilotage")
     ref_date = st.date_input(
         "Date d'arrêté",
