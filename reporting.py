@@ -926,47 +926,75 @@ def _save(fig, filename):
     return path
 
 
-def plot_historique_1993_2026(df_hist, filename="hist_1993_2026.png"):
+def _style_chart_axes(axes, dark_mode=False):
+    if not dark_mode:
+        return
+    txt = "#FFFFFF"
+    spine_c = "#2B6156"
+    if not isinstance(axes, (list, tuple, np.ndarray)):
+        axes = [axes]
+    for ax in np.ravel(axes):
+        ax.tick_params(colors=txt, which="both")
+        ax.xaxis.label.set_color(txt)
+        ax.yaxis.label.set_color(txt)
+        ax.title.set_color(txt)
+        for sp in ax.spines.values():
+            sp.set_edgecolor(spine_c)
+        leg = ax.get_legend()
+        if leg is not None:
+            for t in leg.get_texts():
+                t.set_color(txt)
+
+
+def plot_historique_1993_2026(df_hist, filename="hist_1993_2026.png", dark_mode=False):
     fig, ax = plt.subplots(figsize=(11.5, 4.2))
     x = df_hist["annee"].values
     y = df_hist["volume_total_hl"].values
-    ax.fill_between(x, y, color="#93C5FD", alpha=0.45)
-    ax.plot(x, y, color="#2563EB", linewidth=2.2, marker="o", markersize=4.5)
+    ax.fill_between(x, y, color="#38BDF8" if dark_mode else "#93C5FD", alpha=0.35 if dark_mode else 0.45)
+    ax.plot(x, y, color="#60A5FA" if dark_mode else "#2563EB", linewidth=2.2, marker="o", markersize=4.5)
     max_y = y.max()
     ax.axhline(max_y, color=HEX_RED, linewidth=2.0)
+    ann_fc = "#0B2B26" if dark_mode else "white"
+    ann_ec = "#2B6156" if dark_mode else "#CBD5E1"
+    ann_tc = "#FFFFFF" if dark_mode else "#0F172A"
     for xi, yi in zip(x, y):
         if xi in [1993, 1998, 2001, 2007, 2011, 2016, 2020, 2023, 2024, 2025, 2026]:
             ax.annotate(f"{yi:,.0f}".replace(",", " "), (xi, yi),
                         textcoords="offset points", xytext=(0, 8), ha="center",
-                        fontsize=8.5, fontweight="bold",
-                        bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="#CBD5E1", alpha=0.9))
+                        fontsize=8.5, fontweight="bold", color=ann_tc,
+                        bbox=dict(boxstyle="round,pad=0.15", fc=ann_fc, ec=ann_ec, alpha=0.92))
     ax.set_xticks(x[::2])
     ax.set_xticklabels([str(yr) for yr in x[::2]], fontsize=9)
     ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{int(v):,}".replace(",", " ")))
-    ax.grid(axis="y", linestyle="--", alpha=0.4)
+    ax.grid(axis="y", linestyle="--", alpha=0.30 if dark_mode else 0.4, color="#6EE7B7" if dark_mode else "#CBD5E1")
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
+    _style_chart_axes(ax, dark_mode)
     return _save(fig, filename)
 
 
-def plot_ventes_journalieres(df_daily, filename="ventes_daily.png"):
+def plot_ventes_journalieres(df_daily, filename="ventes_daily.png", dark_mode=False):
     fig, ax = plt.subplots(figsize=(5.8, 3.3))
     x = np.arange(len(df_daily))
     y = df_daily["volume_hl"].values
-    ax.plot(x, y, color="#1E3A8A", linewidth=2.0, marker="o", markersize=3.5)
-    ax.fill_between(x, y, color="#DBEAFE", alpha=0.35)
+    line_c = "#38BDF8" if dark_mode else "#1E3A8A"
+    fill_c = "#0EA5E9" if dark_mode else "#DBEAFE"
+    title_c = "#FFFFFF" if dark_mode else "#1E293B"
+    ax.plot(x, y, color=line_c, linewidth=2.0, marker="o", markersize=3.5)
+    ax.fill_between(x, y, color=fill_c, alpha=0.28 if dark_mode else 0.35)
     step = max(1, len(x) // 5)
     ax.set_xticks(x[::step])
     ax.set_xticklabels([d[5:] for d in df_daily["date"].values[::step]], fontsize=8.5)
     ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{int(v/1000)}K" if v >= 1000 else str(int(v))))
-    ax.set_title("Évolution Ventes Journalières (HL)", fontsize=10.5, fontweight="bold", color="#1E293B")
-    ax.grid(axis="y", linestyle="--", alpha=0.4)
+    ax.set_title("Évolution Ventes Journalières (HL)", fontsize=10.5, fontweight="bold", color=title_c)
+    ax.grid(axis="y", linestyle="--", alpha=0.30 if dark_mode else 0.4, color="#6EE7B7" if dark_mode else "#CBD5E1")
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
+    _style_chart_axes(ax, dark_mode)
     return _save(fig, filename)
 
 
-def plot_mix_bars(df_mix, filename="mix_bars.png"):
+def plot_mix_bars(df_mix, filename="mix_bars.png", dark_mode=False):
     fig, ax = plt.subplots(figsize=(8.2, 2.3))
     segs = df_mix.index.tolist()
     colors = ["#2563EB", "#0EA5E9", "#10B981", "#F59E0B", "#8B5CF6", "#64748B"]
@@ -987,10 +1015,11 @@ def plot_mix_bars(df_mix, filename="mix_bars.png"):
     ax.legend(segs, loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=len(segs), frameon=False, fontsize=8.5)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
+    _style_chart_axes(ax, dark_mode)
     return _save(fig, filename)
 
 
-def plot_dn_combo(df_sub, title_label, filename):
+def plot_dn_combo(df_sub, title_label, filename, dark_mode=False):
     fig, ax1 = plt.subplots(figsize=(5.6, 3.1))
     x = np.arange(len(df_sub))
     sems = [s.replace("2026-", "") for s in df_sub["semaine_iso"].values]
@@ -998,39 +1027,43 @@ def plot_dn_combo(df_sub, title_label, filename):
     dn_pct = df_sub["dn_reelle_pct"].values
 
     ax1.bar(x, vols, color="#84CC16", alpha=0.88, width=0.6, label="Volume (cols)")
-    ax1.set_ylabel("Volume (cols)", fontsize=9, color="#3F6212")
+    ax1.set_ylabel("Volume (cols)", fontsize=9, color="#BEF264" if dark_mode else "#3F6212")
     ax1.set_xticks(x)
     ax1.set_xticklabels(sems, rotation=35, fontsize=8)
     ax1.spines["top"].set_visible(False)
 
     ax2 = ax1.twinx()
-    ax2.plot(x, dn_pct, color="#6B21A8", linestyle="--", marker="o", markersize=4, linewidth=2, label="DN Cumul (%)")
-    ax2.set_ylabel("DN (%)", fontsize=9, color="#6B21A8")
+    dn_c = "#C084FC" if dark_mode else "#6B21A8"
+    ax2.plot(x, dn_pct, color=dn_c, linestyle="--", marker="o", markersize=4, linewidth=2, label="DN Cumul (%)")
+    ax2.set_ylabel("DN (%)", fontsize=9, color=dn_c)
     ax2.set_ylim(0, 110)
     ax2.spines["top"].set_visible(False)
     ax1.set_title(title_label, fontsize=10, fontweight="bold")
+    _style_chart_axes([ax1, ax2], dark_mode)
     return _save(fig, filename)
 
 
-def plot_qana_line(df_sub, title_label, filename):
+def plot_qana_line(df_sub, title_label, filename, dark_mode=False):
     fig, ax = plt.subplots(figsize=(5.4, 3.1))
     x = np.arange(len(df_sub))
     sems = [s.replace("2026-", "") for s in df_sub["semaine_iso"].values]
     y = df_sub["qa_na_cols"].values
-    ax.plot(x, y, color="#0284C7", marker="o", linewidth=2.2, markersize=5)
+    ax.plot(x, y, color="#38BDF8" if dark_mode else "#0284C7", marker="o", linewidth=2.2, markersize=5)
     ax.set_xticks(x)
     ax.set_xticklabels(sems, rotation=35, fontsize=8)
     ax.set_ylabel("QA / NA (cols)", fontsize=9)
     ax.set_title(title_label, fontsize=10, fontweight="bold")
-    ax.grid(axis="y", linestyle="--", alpha=0.4)
+    ax.grid(axis="y", linestyle="--", alpha=0.30 if dark_mode else 0.4, color="#6EE7B7" if dark_mode else "#CBD5E1")
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
+    _style_chart_axes(ax, dark_mode)
     return _save(fig, filename)
 
 
-def plot_vol_vs_regularite(df_dn, filename="vol_vs_reg.png"):
+def plot_vol_vs_regularite(df_dn, filename="vol_vs_reg.png", dark_mode=False):
     sems = sorted(df_dn["semaine_iso"].unique())[-8:]
     fig, axes = plt.subplots(1, 2, figsize=(11.2, 3.8))
+    all_ax = []
     for ax, typo, title in zip(axes, ["DS", "GMS"], ["Distributeur STAR", "GMS"]):
         sub = df_dn[(df_dn["typologie_pdv"] == typo) & (df_dn["semaine_iso"].isin(sems))].groupby("semaine_iso").agg({
             "vol_moy_commande": "mean", "vol_hebdo_moy_client": "mean", "taux_regularite_reachat_pct": "mean"
@@ -1047,32 +1080,36 @@ def plot_vol_vs_regularite(df_dn, filename="vol_vs_reg.png"):
         ax.set_title(title, fontsize=10.5, fontweight="bold")
         ax.spines["top"].set_visible(False)
         ax2.spines["top"].set_visible(False)
+        all_ax.extend([ax, ax2])
     axes[0].legend(loc="upper left", fontsize=8, frameon=False)
+    _style_chart_axes(all_ax, dark_mode)
     return _save(fig, filename)
 
 
-def plot_stock_cageots(df_cage, filename="stock_cageots.png"):
+def plot_stock_cageots(df_cage, filename="stock_cageots.png", dark_mode=False):
     fig, ax1 = plt.subplots(figsize=(11.2, 3.6))
     x = np.arange(len(df_cage))
     ax1.bar(x, df_cage["stock_cageots"], color="#0EA5E9", alpha=0.85, label="Stock moyen cageots")
     ax1.axhline(3000, color=HEX_RED, linestyle="--", linewidth=1.5, label="Standard (3 000)")
     ax2 = ax1.twinx()
-    ax2.plot(x, df_cage["couverture_cageots_j"], color="#1E3A8A", marker="o", linewidth=2, label="Couverture (j)")
+    ax2.plot(x, df_cage["couverture_cageots_j"], color="#BEF264" if dark_mode else "#1E3A8A", marker="o", linewidth=2, label="Couverture (j)")
     step = max(1, len(x) // 8)
     ax1.set_xticks(x[::step])
     ax1.set_xticklabels([d[5:] for d in df_cage["date"].values[::step]], fontsize=8.5)
     ax1.legend(loc="upper left", fontsize=8.5, frameon=False)
     ax1.spines["top"].set_visible(False)
     ax2.spines["top"].set_visible(False)
+    _style_chart_axes([ax1, ax2], dark_mode)
     return _save(fig, filename)
 
 
-def plot_peintures_murales(df_peint, filename="peintures_murales.png"):
+def plot_peintures_murales(df_peint, filename="peintures_murales.png", dark_mode=False):
     fig, ax = plt.subplots(figsize=(6.2, 2.8))
     x = np.arange(len(df_peint))
     bars = ax.bar(x, df_peint["pdv_realises"], color=HEX_RED, width=0.55)
+    txt_c = "#FFFFFF" if dark_mode else "#0F172A"
     for b, val in zip(bars, df_peint["pdv_realises"]):
-        ax.text(b.get_x() + b.get_width() / 2, val + 0.8, str(int(val)), ha="center", fontsize=9.5, fontweight="bold")
+        ax.text(b.get_x() + b.get_width() / 2, val + 0.8, str(int(val)), ha="center", fontsize=9.5, fontweight="bold", color=txt_c)
     ax.set_xticks(x)
     ax.set_xticklabels(df_peint["code_agence"].values, fontsize=9)
     ax.set_ylim(0, df_peint["pdv_realises"].max() * 1.25)
@@ -1080,22 +1117,25 @@ def plot_peintures_murales(df_peint, filename="peintures_murales.png"):
     ax.spines["right"].set_visible(False)
     ax.spines["left"].set_visible(False)
     ax.set_yticks([])
+    _style_chart_axes(ax, dark_mode)
     return _save(fig, filename)
 
 
-def plot_eleader_tendance(df_el, filename="eleader_tendance.png"):
+def plot_eleader_tendance(df_el, filename="eleader_tendance.png", dark_mode=False):
     fig, ax = plt.subplots(figsize=(10.0, 3.2))
     x = np.arange(len(df_el))
     y = df_el["nb_ds_eleader_actifs"].values
-    ax.plot(x, y, color="#2563EB", marker="o", linewidth=2.4, markersize=5)
+    ax.plot(x, y, color="#38BDF8" if dark_mode else "#2563EB", marker="o", linewidth=2.4, markersize=5)
+    txt_c = "#FFFFFF" if dark_mode else "#0F172A"
     for xi, yi in zip(x, y):
-        ax.text(xi, yi + 3, str(int(yi)), ha="center", fontsize=8.5, fontweight="bold")
+        ax.text(xi, yi + 3, str(int(yi)), ha="center", fontsize=8.5, fontweight="bold", color=txt_c)
     ax.set_xticks(x)
     ax.set_xticklabels(df_el["mois"].values, fontsize=8.5)
     ax.set_ylabel("DS actifs / mois", fontsize=9.5)
-    ax.grid(axis="y", linestyle="--", alpha=0.4)
+    ax.grid(axis="y", linestyle="--", alpha=0.30 if dark_mode else 0.4, color="#6EE7B7" if dark_mode else "#CBD5E1")
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
+    _style_chart_axes(ax, dark_mode)
     return _save(fig, filename)
 
 # ============================================================================
@@ -2420,9 +2460,16 @@ def apply_star_emerald_theme():
             button[kind="primary"],
             button[kind="primary"] *,
             .stDownloadButton > button,
-            .stDownloadButton > button * {
+            .stDownloadButton > button *,
+            [data-testid="stSidebar"] .stDownloadButton > button,
+            [data-testid="stSidebar"] .stDownloadButton > button * {
                 color: #051F20 !important;
                 font-weight: 700 !important;
+            }
+            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] small,
+            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] span,
+            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] div {
+                color: #000000 !important;
             }
 
             button[kind="primary"],
@@ -2696,7 +2743,7 @@ def main():
         k4.metric("Cap Mois en cours", f"{cd['real_mois']:,.0f} hl".replace(",", " "), f"{cd['pct_mois']:.1%} du cap")
 
         st.subheader("Situation MIX / Segment")
-        img_mix = plot_mix_bars(kpis["cocor"]["df_mix"])
+        img_mix = plot_mix_bars(kpis["cocor"]["df_mix"], filename="st_mix.png", dark_mode=True)
         st.image(img_mix, use_container_width=True)
         st.dataframe(kpis["cocor"]["df_mix"], use_container_width=True)
 
@@ -2707,8 +2754,8 @@ def main():
         sel_typo = c_typo.selectbox("Typologie PDV", sorted(dn_all["typologie_pdv"].unique()))
         sub_dn = dn_all[(dn_all["sku_id"] == sel_sku) & (dn_all["typologie_pdv"] == sel_typo)].sort_values("semaine_iso")
         g1, g2 = st.columns(2)
-        g1.image(plot_dn_combo(sub_dn, f"Volume & DN (%) — {sel_sku} ({sel_typo})", "st_dn.png"), use_container_width=True)
-        g2.image(plot_qana_line(sub_dn, f"QA / NA (cols) — {sel_sku} ({sel_typo})", "st_qana.png"), use_container_width=True)
+        g1.image(plot_dn_combo(sub_dn, f"Volume & DN (%) — {sel_sku} ({sel_typo})", "st_dn.png", dark_mode=True), use_container_width=True)
+        g2.image(plot_qana_line(sub_dn, f"QA / NA (cols) — {sel_sku} ({sel_typo})", "st_qana.png", dark_mode=True), use_container_width=True)
 
         st.subheader("Stock Energy Critique / Rupture")
         st.dataframe(kpis["cocor"]["st_en"][kpis["cocor"]["st_en"]["statut_agence"] != "OK"], use_container_width=True)
@@ -2719,7 +2766,7 @@ def main():
     with tab_mensuel:
         m = kpis["mensuel"]
         st.subheader("Historique Long Terme (1993–2026)")
-        st.image(plot_historique_1993_2026(m["hist_m"], "st_hist.png"), use_container_width=True)
+        st.image(plot_historique_1993_2026(m["hist_m"], "st_hist.png", dark_mode=True), use_container_width=True)
 
         col_m1, col_m2 = st.columns([1.3, 1])
         with col_m1:
@@ -2727,17 +2774,17 @@ def main():
             st.dataframe(style_pct_df(m["seg_mois"], ["% A-1", "% Bud", "% A-2"]), use_container_width=True)
         with col_m2:
             st.subheader("Ventes Journalières (hl)")
-            st.image(plot_ventes_journalieres(m["v_daily"], "st_daily.png"), use_container_width=True)
+            st.image(plot_ventes_journalieres(m["v_daily"], "st_daily.png", dark_mode=True), use_container_width=True)
 
         st.subheader("Stock Moyen Cageots & e-Leader")
         c_st1, c_st2 = st.columns(2)
-        c_st1.image(plot_stock_cageots(m["st_cage"], "st_cage.png"), use_container_width=True)
-        c_st2.image(plot_eleader_tendance(m["eleader"], "st_el.png"), use_container_width=True)
+        c_st1.image(plot_stock_cageots(m["st_cage"], "st_cage.png", dark_mode=True), use_container_width=True)
+        c_st2.image(plot_eleader_tendance(m["eleader"], "st_el.png", dark_mode=True), use_container_width=True)
 
         c_tr1, c_tr2 = st.columns(2)
         with c_tr1:
             st.subheader("Peintures Murales")
-            st.image(plot_peintures_murales(m["peintures"], "st_pm.png"), use_container_width=True)
+            st.image(plot_peintures_murales(m["peintures"], "st_pm.png", dark_mode=True), use_container_width=True)
         with c_tr2:
             st.subheader("Gestion Parc Froid (RAF)")
             st.dataframe(m["raf"], use_container_width=True)
