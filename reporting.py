@@ -7,6 +7,7 @@ Lancement : streamlit run app.py
 import os
 import sys
 import io
+import base64
 import sqlite3
 from datetime import datetime, timedelta
 import numpy as np
@@ -25,10 +26,8 @@ from pptx.dml.color import RGBColor
 # ============================================================================
 # SECTION : config.py
 # ============================================================================
-"""
-Configuration centrale de l'outil de reporting DCM STAR Madagascar.
-Contient la charte graphique, les référentiels métiers et les seuils KPI.
-"""
+# Configuration centrale de l'outil de reporting DCM STAR Madagascar.
+# Contient la charte graphique, les référentiels métiers et les seuils KPI.
 
 # --- Chemins ---
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -171,10 +170,8 @@ MENSUEL_TABS = [
 # ============================================================================
 # SECTION : data_generator.py
 # ============================================================================
-"""
-Générateur de jeu de données synthétique cohérent pour le reporting DCM STAR Madagascar.
-Produit les 5 tables de dimensions et 8 tables de faits en CSV + SQLite (seed=42).
-"""
+# Générateur de jeu de données synthétique cohérent pour le reporting DCM STAR Madagascar.
+# Produit les 5 tables de dimensions et 8 tables de faits en CSV + SQLite (seed=42).
 
 
 def ensure_dirs():
@@ -605,10 +602,8 @@ def generate_all():
 # ============================================================================
 # SECTION : kpi_engine.py
 # ============================================================================
-"""
-Moteur de calcul KPI (Data Science & Analytics) pour les 3 rapports DCM STAR.
-Calcule toutes les métriques à partir du Data Warehouse SQLite/CSV.
-"""
+# Moteur de calcul KPI (Data Science & Analytics) pour les 3 rapports DCM STAR.
+# Calcule toutes les métriques à partir du Data Warehouse SQLite/CSV.
 
 
 class KPIEngine:
@@ -914,9 +909,7 @@ class KPIEngine:
 # ============================================================================
 # SECTION : charts_factory.py
 # ============================================================================
-"""
-Générateur de graphiques haute résolution (matplotlib) pour les 3 rapports DCM STAR.
-"""
+# Générateur de graphiques haute résolution (matplotlib) pour les 3 rapports DCM STAR.
 
 plt.rcParams.update({
     "font.family": "DejaVu Sans",
@@ -1108,9 +1101,7 @@ def plot_eleader_tendance(df_el, filename="eleader_tendance.png"):
 # ============================================================================
 # SECTION : ppt_helpers.py
 # ============================================================================
-"""
-Utilitaires python-pptx pour la mise en page STAR Madagascar (16:9 widescreen).
-"""
+# Utilitaires python-pptx pour la mise en page STAR Madagascar (16:9 widescreen).
 
 
 def new_presentation():
@@ -1336,9 +1327,7 @@ def add_styled_table(slide, left, top, width, height, headers, rows, col_widths=
 # ============================================================================
 # SECTION : generate_codir_hebdo.py
 # ============================================================================
-"""
-Générateur du rapport CODIR / Revue Hebdo DCM (7 slides).
-"""
+# Générateur du rapport CODIR / Revue Hebdo DCM (7 slides).
 
 
 def fmt_int(v):
@@ -1528,9 +1517,7 @@ def build_codir(kpis, ref_date="2026-11-30", out_path=None):
 # ============================================================================
 # SECTION : generate_cocor.py
 # ============================================================================
-"""
-Générateur du rapport COCOR DCM (17 slides).
-"""
+# Générateur du rapport COCOR DCM (17 slides).
 
 
 def fmt_int(v):
@@ -1697,9 +1684,7 @@ def build_cocor(kpis, ref_date="2026-11-30", out_path=None):
 # ============================================================================
 # SECTION : generate_mensuel.py
 # ============================================================================
-"""
-Générateur du rapport Reporting DCM Mensuel (28 slides).
-"""
+# Générateur du rapport Reporting DCM Mensuel (28 slides).
 
 
 def fmt_int(v):
@@ -1972,10 +1957,8 @@ def build_mensuel(kpis_m, kpis_codir, ref_date="2026-11-30", out_path=None):
 # ============================================================================
 # SECTION : STREAMLIT APP
 # ============================================================================
-"""
-Application Streamlit — Cockpit & Générateur Automatisé de Reporting DCM STAR Madagascar.
-Lancement local : streamlit run app.py
-"""
+# Application Streamlit — Cockpit & Générateur Automatisé de Reporting DCM STAR Madagascar.
+# Lancement local : streamlit run app.py
 
 
 
@@ -2008,9 +1991,9 @@ def style_pct_df(df, pct_cols):
     def color_cell(val):
         if isinstance(val, (int, float)):
             if val > 0:
-                return "background-color: #DCFCE7; color: #00843D; font-weight: bold;"
+                return "background-color: rgba(16, 185, 129, 0.22); color: #4ADE80; font-weight: bold;"
             elif val < 0:
-                return "background-color: #FEE2E2; color: #E30613; font-weight: bold;"
+                return "background-color: rgba(227, 6, 19, 0.24); color: #F87171; font-weight: bold;"
         return ""
     fmt_dict = {c: "{:+.1%}" for c in pct_cols if c in df.columns}
     styler = df.style.format(fmt_dict, na_rep="-")
@@ -2114,7 +2097,186 @@ def ingest_uploaded_files(uploaded_files):
     conn.close()
     return updated
 
+
+def apply_star_emerald_theme():
+    """Applique le thème sombre émeraude STAR Madagascar inspiré du cockpit S&OP."""
+    st.markdown("""
+    <style>
+    /* Fond principal et sidebar */
+    .stApp {
+        background: radial-gradient(ellipse at top right, rgba(16, 185, 129, 0.08), transparent 55%), #061815;
+        color: #E8F4F1;
+    }
+    [data-testid="stHeader"] {
+        background: rgba(6, 24, 21, 0.85);
+        backdrop-filter: blur(8px);
+    }
+    [data-testid="stSidebar"] {
+        background-color: #08201C;
+        border-right: 1px solid #164039;
+    }
+    [data-testid="stSidebar"] * {
+        color: #E2F1ED;
+    }
+
+    /* Bannière Hero STAR */
+    .star-hero {
+        background: linear-gradient(135deg, #0A2621 0%, #0E342D 100%);
+        border: 1px solid #1C554A;
+        border-radius: 14px;
+        padding: 20px 26px;
+        margin-bottom: 18px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    }
+    .star-hero-badge {
+        display: inline-block;
+        background: #0C3B31;
+        color: #5EEAD4;
+        border: 1px solid #1E6B5A;
+        border-radius: 999px;
+        padding: 3px 12px;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        margin-bottom: 8px;
+        text-transform: uppercase;
+    }
+    .star-hero-title {
+        color: #FFFFFF;
+        font-size: 26px;
+        font-weight: 800;
+        letter-spacing: 0.02em;
+        margin: 0 0 4px 0;
+        line-height: 1.2;
+    }
+    .star-hero-sub {
+        color: #93B5AD;
+        font-size: 13px;
+        margin: 0;
+    }
+    .star-hero-logo img {
+        height: 60px;
+        width: auto;
+        object-fit: contain;
+        filter: drop-shadow(0 2px 8px rgba(0,0,0,0.35));
+    }
+
+    /* Cartes KPI (st.metric) */
+    [data-testid="stMetric"] {
+        background: #0A2520;
+        border: 1px solid #184A41;
+        border-radius: 12px;
+        padding: 14px 18px;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+    }
+    [data-testid="stMetricLabel"] {
+        color: #8BB3AA !important;
+        font-size: 11px !important;
+        font-weight: 700 !important;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+    }
+    [data-testid="stMetricValue"] {
+        color: #FFFFFF !important;
+        font-size: 26px !important;
+        font-weight: 800 !important;
+    }
+
+    /* Onglets (st.tabs) */
+    [data-baseweb="tab-list"] {
+        gap: 8px;
+        border-bottom: 1px solid #17463D;
+    }
+    [data-baseweb="tab"] {
+        background-color: transparent !important;
+        color: #93B5AD !important;
+        border-radius: 8px 8px 0 0;
+        padding: 8px 14px;
+        font-weight: 600;
+    }
+    [data-baseweb="tab"][aria-selected="true"] {
+        color: #FFFFFF !important;
+        background-color: #0D2F29 !important;
+        border-bottom: 2px solid #E30613 !important;
+    }
+
+    /* Boutons */
+    .stButton > button, .stDownloadButton > button {
+        background-color: #0D2E28;
+        color: #E8F4F1;
+        border: 1px solid #1F5B50;
+        border-radius: 8px;
+        font-weight: 600;
+        transition: all 0.15s ease;
+    }
+    .stButton > button:hover, .stDownloadButton > button:hover {
+        background-color: #134239;
+        border-color: #2DD4BF;
+        color: #FFFFFF;
+    }
+    .stButton > button[kind="primary"] {
+        background-color: #E30613 !important;
+        border-color: #E30613 !important;
+        color: #FFFFFF !important;
+    }
+    .stButton > button[kind="primary"]:hover {
+        background-color: #C20510 !important;
+    }
+
+    /* Champs, Selectbox, Expander, File Uploader */
+    [data-testid="stExpander"] {
+        background-color: #09221E;
+        border: 1px solid #184940;
+        border-radius: 10px;
+    }
+    [data-testid="stFileUploaderDropzone"] {
+        background-color: #0A2520 !important;
+        border: 1px dashed #24665A !important;
+        border-radius: 10px;
+    }
+    [data-baseweb="select"] > div, [data-baseweb="input"] > div {
+        background-color: #0A2520 !important;
+        border-color: #1B4F45 !important;
+        color: #E8F4F1 !important;
+    }
+
+    /* Titres de sections */
+    h1, h2, h3, .stSubheader {
+        color: #F0FAF7 !important;
+    }
+    hr {
+        border-color: #164039 !important;
+    }
+    </style>
+    """, unsafe_allow_html=True)
+
+
+def render_star_hero(ref_str):
+    """Affiche la bannière d'en-tête STAR Madagascar façon cockpit émeraude."""
+    logo_html = ""
+    logo_path = resolve_star_logo()
+    if logo_path and os.path.exists(logo_path):
+        with open(logo_path, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode("ascii")
+        logo_html = f'<div class="star-hero-logo"><img src="data:image/png;base64,{b64}" alt="STAR Madagascar"/></div>'
+    st.markdown(f"""
+    <div class="star-hero">
+        <div>
+            <div class="star-hero-badge">• DIRECTION COMMERCIALE · STAR MADAGASCAR •</div>
+            <h1 class="star-hero-title">REPORTING DCM — PILOTAGE COMMERCIAL</h1>
+            <p class="star-hero-sub">CODIR / Revue Hebdo · COCOR DCM · Reporting Mensuel | Situation au <strong>{ref_str}</strong></p>
+        </div>
+        {logo_html}
+    </div>
+    """, unsafe_allow_html=True)
+
+
 def main():
+    apply_star_emerald_theme()
     ensure_data()
 
     # --- SIDEBAR ---
@@ -2199,8 +2361,7 @@ def main():
                                    use_container_width=True)
 
     # --- EN-TÊTE ---
-    st.markdown(f"<h1 style='color:#E30613; margin-bottom:0;'>STAR Madagascar — Direction Commerciale</h1>", unsafe_allow_html=True)
-    st.caption(f"Outil de reporting automatisé DCM (CODIR · COCOR · Reporting Mensuel) | Situation au **{ref_str}**")
+    render_star_hero(ref_str)
 
     tab_codir, tab_cocor, tab_mensuel, tab_data = st.tabs([
         "📊 CODIR / Revue Hebdo",
