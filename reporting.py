@@ -1832,7 +1832,7 @@ def build_cocor(kpis, ref_date="2026-12-05", out_path=None):
     cocor_dt = cd.get("cocor_ref_date", ref_date)
 
     # --- SLIDE 1 : Couverture (Titre + Logo STAR) ---
-    add_star_cover(prs, "COCOR\nDIRECTION COMMERCIALE", f"Situation Ventes, Mix & Déconsignation — {cocor_dt}")
+    add_star_cover(prs, "COCOR\nDIRECTION COMMERCIALE", f"{cocor_dt}")
 
     # --- SLIDE 2 : Situation Vente (Compte à Rebours Volume — design CODIR STAR) ---
     s1 = prs.slides.add_slide(prs.slide_layouts[6])
@@ -2306,7 +2306,7 @@ def ensure_data():
 def load_all_kpis(ref_date_str, cocor_key=None):
     cocor_params = None
     if cocor_key is not None:
-        obj_ann, obj_dec, tot_j, mix_items, dc_dates = cocor_key[:5]
+        obj_ann, obj_dec, tot_j, mix_items, dc_dates = cocor_key[1:6]
         cocor_params = {
             "obj_annuel": obj_ann,
             "obj_dec": obj_dec,
@@ -3315,6 +3315,7 @@ def main():
             return (os.path.getsize(fp), round(os.path.getmtime(fp), 2)) if os.path.exists(fp) else None
 
         cocor_key = (
+            "v3_cocor_rad_max",
             cocor_obj_ann,
             cocor_obj_dec,
             cocor_tot_j,
