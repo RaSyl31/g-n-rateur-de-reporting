@@ -5,6 +5,7 @@ Fichier unique tout-en-un pour GitHub & Streamlit Community Cloud.
 Lancement : streamlit run app.py
 """
 import os
+import re
 import sys
 import io
 import base64
@@ -2141,8 +2142,204 @@ def build_excel_template_bytes():
     return buf.getvalue()
 
 
+def _extract_hl_per_col(article_name: str) -> float:
+    s = str(article_name).upper().replace(",", ".")
+    m_cl = re.search(r"(\d+(?:\.\d+)?)\s*CL\b", s)
+    if m_cl:
+        return float(m_cl.group(1)) / 10000.0
+    m_ml = re.search(r"(\d+(?:\.\d+)?)\s*ML\b", s)
+    if m_ml:
+        return float(m_ml.group(1)) / 100000.0
+    m_l = re.search(r"(\d+(?:\.\d+)?)\s*L\b", s)
+    if m_l:
+        return float(m_l.group(1)) / 100.0
+    return 0.005
+
+
+def _try_parse_powerbi_export(df_raw: pd.DataFrame):
+    """Détecte et normalise un export matrice Power BI (onglet Export : Date, Agences, Articles, Segments, Marque, Typologie 1)."""
+    # Cherche la ligne d'en-tête réelle (ligne 0 des colonnes ou première ligne de données)
+    cols_lower = [str(c).strip().lower() for c in df_raw.columns]
+    if {"date", "agences", "articles", "typologie 1"}.issubset(set(cols_lower)):
+        df = df_raw.copy()
+    else:
+        header_idx = None
+        for idx in range(min(5, len(df_raw))):
+            row_vals = [str(v).strip().lower() for v in df_raw.iloc[idx].tolist()]
+            if {"date", "agences", "articles", "typologie 1"}.issubset(set(row_vals)):
+                header_idx = idx
+                break
+        if header_idx is None:
+            return None
+        df = df_raw.iloc[header_idx + 1:].copy()
+        df.columns = [str(v).strip() for v in df_raw.iloc[header_idx].tolist()]
+
+    # Supprime les colonnes dupliquées (ex: Vente hl indirect, vente cols direct, CA/hl répétés)
+    df = df.loc[:, ~pd.Index([str(c).strip() for c in df.columns]).duplicated(keep="first")].copy()
+
+    req = ["Date", "Agences", "Articles", "Segments", "Marque", "Typologie 1"]
+    col_lookup = {str(c).strip().lower(): c for c in df.columns}
+    if not all(r.lower() in col_lookup for r in req):
+        return None
+
+    c_date = col_lookup["date"]
+    c_ag = col_lookup["agences"]
+    c_art = col_lookup["articles"]
+    c_seg = col_lookup["segments"]
+    c_mrq = col_lookup["marque"]
+    c_typ = col_lookup["typologie 1"]
+
+    # Filtre les sous-totaux Power BI et le pied de page "Filtres appliqués"
+    mask = (
+        df[c_date].notna()
+        & (df[c_date].astype(str).str.strip() != "Total")
+        & (~df[c_date].astype(str).str.strip().str.startswith("Filtres"))
+        & df[c_ag].notna() & (df[c_ag].astype(str).str.strip() != "Total")
+        & df[c_art].notna() & (df[c_art].astype(str).str.strip() != "Total")
+        & df[c_seg].notna() & (df[c_seg].astype(str).str.strip() != "Total")
+        & df[c_mrq].notna() & (df[c_mrq].astype(str).str.strip() != "Total")
+        & df[c_typ].notna() & (df[c_typ].astype(str).str.strip() != "Total")
+    )
+    leaf = df.loc[mask].copy()
+    if leaf.empty:
+        return None
+
+    leaf["date"] = pd.to_datetime(leaf[c_date], errors="coerce").dt.strftime("%Y-%m-%d")
+    leaf = leaf[leaf["date"].notna()].copy()
+
+    # Mapping agences par préfixe à 2 chiffres vers dim_geographie
+    prefix_to_code = {a[0].split("-")[0]: a[0] for a in AGENCES if not a[0].startswith("00-")}
+    ag_raw = leaf[c_ag].astype(str).str.strip()
+    typ_raw = leaf[c_typ].astype(str).str.strip()
+    ag_prefix = ag_raw.str.slice(0, 2)
+    leaf["code_agence"] = ag_prefix.map(prefix_to_code)
+    leaf.loc[ag_prefix == "00", "code_agence"] = np.where(
+        typ_raw.loc[ag_prefix == "00"].str.lower() == "export", "00-Export", "00-Siege"
+    )
+    leaf["code_agence"] = leaf["code_agence"].fillna("00-Siege")
+
+    # Mapping articles & contenance (hl/col)
+    art_raw = leaf[c_art].astype(str).str.strip()
+    unique_arts = sorted(art_raw.unique())
+    hl_map = {a: _extract_hl_per_col(a) for a in unique_arts}
+    sku_map = {a: "BI_" + re.sub(r"[^A-Z0-9]+", "_", a.upper()).strip("_")[:24] for a in unique_arts}
+    leaf["sku_id"] = art_raw.map(sku_map)
+    facteur_hl = art_raw.map(hl_map).astype(float).values
+
+    # Mesures Direct (cols) + Indirect (hl)
+    c_hl_ind = col_lookup.get("vente hl indirect")
+    c_cols_dir = col_lookup.get("vente cols direct")
+    c_ca_hl = col_lookup.get("ca/hl")
+
+    hl_ind = pd.to_numeric(leaf[c_hl_ind], errors="coerce").fillna(0.0).values if c_hl_ind else np.zeros(len(leaf))
+    cols_dir = pd.to_numeric(leaf[c_cols_dir], errors="coerce").fillna(0.0).values if c_cols_dir else np.zeros(len(leaf))
+    hl_dir = cols_dir * facteur_hl
+    vol_hl = np.round(hl_ind + hl_dir, 4)
+    vol_cols = np.where(cols_dir > 0, cols_dir, np.round(hl_ind / np.where(facteur_hl > 0, facteur_hl, 0.005), 1))
+    ca_hl = pd.to_numeric(leaf[c_ca_hl], errors="coerce").fillna(395000.0).values if c_ca_hl else np.full(len(leaf), 395000.0)
+    ca_ar = np.round(vol_hl * ca_hl, 0)
+
+    # Règle métier STAR : ventes directes = Distributeur STAR, Station service, GMS
+    direct_typos = {"distributeur star", "distributeur", "station service", "gms"}
+    is_direct = typ_raw.str.lower().isin(direct_typos)
+    type_vente = np.where(is_direct, "Direct", "Indirect")
+
+    # Mapping client_id par Typologie 1
+    client_id_map = {
+        "Distributeur STAR": "CL_TRAD_DS",
+        "GMS": "CL_GMS_SCORE",
+        "Station service": "CL_SS_JOVENA",
+        "CHR": "CL_CHR_SOREDIM",
+        "Export": "CL_EXP_CASTEL",
+        "Collectivite": "CL_ALT_NEWREST",
+        "Circuit selectif": "CL_ALT_SELECTIF",
+    }
+    leaf["client_id"] = typ_raw.map(client_id_map).fillna(
+        "CL_BI_" + typ_raw.str.upper().str.replace(r"[^A-Z0-9]+", "_", regex=True).str.strip("_")
+    )
+
+    df_ventes_bi = pd.DataFrame({
+        "date": leaf["date"].values,
+        "code_agence": leaf["code_agence"].values,
+        "sku_id": leaf["sku_id"].values,
+        "client_id": leaf["client_id"].values,
+        "matricule_fv": "BI_EXPORT",
+        "volume_hl": vol_hl,
+        "volume_cols": np.round(vol_cols, 1),
+        "ca_ar": ca_ar,
+        "nb_commandes": 1,
+        "nb_references_activees": 1,
+        "type_vente": type_vente,
+    })
+
+    # Métadonnées produits & clients pour upsert dans dim_produit / dim_canal_client
+    seg_raw = leaf[c_seg].astype(str).str.strip()
+    mrq_raw = leaf[c_mrq].astype(str).str.strip()
+    df_prod_bi = pd.DataFrame({
+        "sku_id": leaf["sku_id"].values,
+        "sku_nom": art_raw.values,
+        "marque": mrq_raw.values,
+        "segment": seg_raw.values,
+        "sous_segment": seg_raw.values,
+        "format": art_raw.str.extract(r"(\d+(?:[.,]\d+)?\s*(?:cl|CL|ml|ML|L)\b)", expand=False).fillna("Std").values,
+        "type_emballage": np.where(art_raw.str.upper().str.contains("CAN"), "CAN",
+                           np.where(art_raw.str.upper().str.contains("PET"), "PET",
+                           np.where(art_raw.str.upper().str.contains("FUT"), "FUT", "VER"))),
+        "facteur_hl_par_col": facteur_hl,
+        "est_lancement": 0,
+        "poids_segment": 0.05,
+    }).drop_duplicates("sku_id")
+
+    df_client_bi = pd.DataFrame({
+        "client_id": leaf["client_id"].values,
+        "nom_client_enseigne": typ_raw.values,
+        "canal_macro": np.where(is_direct, "Direct", "Traditionnel"),
+        "circuit": typ_raw.values,
+        "typologie_pdv": typ_raw.values,
+        "code_agence": leaf["code_agence"].values,
+    }).drop_duplicates("client_id")
+
+    return df_ventes_bi, df_prod_bi, df_client_bi
+
+
+def _merge_powerbi_into_db(parsed_tuple, conn):
+    df_ventes_bi, df_prod_bi, df_client_bi = parsed_tuple
+    bi_dates = sorted(df_ventes_bi["date"].unique())
+
+    # Fusion incrémentale par date dans fact_ventes_journalieres (préserve YTD + A-1/A-2)
+    try:
+        df_old_v = pd.read_sql("SELECT * FROM fact_ventes_journalieres", conn)
+        df_kept = df_old_v[~df_old_v["date"].isin(bi_dates)]
+        df_ventes_all = pd.concat([df_kept, df_ventes_bi], ignore_index=True)
+    except Exception:
+        df_ventes_all = df_ventes_bi
+    df_ventes_all.to_csv(os.path.join(DATA_DIR, "fact_ventes_journalieres.csv"), index=False, encoding="utf-8-sig")
+    df_ventes_all.to_sql("fact_ventes_journalieres", conn, if_exists="replace", index=False)
+
+    # Upsert dim_produit
+    try:
+        df_old_p = pd.read_sql("SELECT * FROM dim_produit", conn)
+        df_prod_all = pd.concat([df_old_p[~df_old_p["sku_id"].isin(df_prod_bi["sku_id"])], df_prod_bi], ignore_index=True)
+    except Exception:
+        df_prod_all = df_prod_bi
+    df_prod_all.to_csv(os.path.join(DATA_DIR, "dim_produit.csv"), index=False, encoding="utf-8-sig")
+    df_prod_all.to_sql("dim_produit", conn, if_exists="replace", index=False)
+
+    # Upsert dim_canal_client (ajoute uniquement les typologies absentes)
+    try:
+        df_old_c = pd.read_sql("SELECT * FROM dim_canal_client", conn)
+        new_c = df_client_bi[~df_client_bi["client_id"].isin(df_old_c["client_id"])]
+        df_client_all = pd.concat([df_old_c, new_c], ignore_index=True)
+    except Exception:
+        df_client_all = df_client_bi
+    df_client_all.to_csv(os.path.join(DATA_DIR, "dim_canal_client.csv"), index=False, encoding="utf-8-sig")
+    df_client_all.to_sql("dim_canal_client", conn, if_exists="replace", index=False)
+
+    return f"fact_ventes_journalieres (Power BI : {len(df_ventes_bi):,} lignes, {bi_dates[0]} → {bi_dates[-1]})"
+
+
 def ingest_uploaded_files(uploaded_files):
-    """Importe des fichiers Excel (.xlsx/.xls) ou CSV et met à jour data/*.csv + dcm_warehouse.db."""
+    """Importe des fichiers Excel (.xlsx/.xls) ou CSV (modèle STAR ou export Power BI) et met à jour data/*.csv + dcm_warehouse.db."""
     ensure_data()
     sheet_map = {t[:31].lower(): t for t in ALL_TABLES}
     name_map = {t.lower(): t for t in ALL_TABLES}
@@ -2154,8 +2351,8 @@ def ingest_uploaded_files(uploaded_files):
         stem = os.path.splitext(fname)[0]
         if fname.endswith(".csv"):
             target = name_map.get(stem)
+            df_new = pd.read_csv(uf)
             if target:
-                df_new = pd.read_csv(uf)
                 if "date" in df_new.columns:
                     df_new["date"] = pd.to_datetime(df_new["date"]).dt.strftime("%Y-%m-%d")
                 if "date_situation" in df_new.columns:
@@ -2163,6 +2360,10 @@ def ingest_uploaded_files(uploaded_files):
                 df_new.to_csv(os.path.join(DATA_DIR, f"{target}.csv"), index=False, encoding="utf-8-sig")
                 df_new.to_sql(target, conn, if_exists="replace", index=False)
                 updated.append(f"{target} ({len(df_new):,} lignes)")
+            else:
+                parsed = _try_parse_powerbi_export(df_new)
+                if parsed is not None:
+                    updated.append(_merge_powerbi_into_db(parsed, conn))
         else:
             xls = pd.ExcelFile(uf)
             for sname in xls.sheet_names:
@@ -2178,6 +2379,11 @@ def ingest_uploaded_files(uploaded_files):
                     df_new.to_csv(os.path.join(DATA_DIR, f"{target}.csv"), index=False, encoding="utf-8-sig")
                     df_new.to_sql(target, conn, if_exists="replace", index=False)
                     updated.append(f"{target} ({len(df_new):,} lignes)")
+                else:
+                    df_raw = pd.read_excel(xls, sheet_name=sname)
+                    parsed = _try_parse_powerbi_export(df_raw)
+                    if parsed is not None:
+                        updated.append(_merge_powerbi_into_db(parsed, conn))
     conn.close()
     return updated
 
@@ -2653,7 +2859,7 @@ def main():
     # --- SIDEBAR ---
     with st.sidebar:
         st.title("Pilotage DCM")
-        ref_date = st.date_input("Date de référence", value=pd.to_datetime("2026-11-30"),
+        ref_date = st.date_input("Date de référence", value=pd.to_datetime("2026-12-05"),
                                  min_value=pd.to_datetime("2024-01-01"),
                                  max_value=pd.to_datetime("2026-12-31"))
         ref_str = ref_date.strftime("%Y-%m-%d")
