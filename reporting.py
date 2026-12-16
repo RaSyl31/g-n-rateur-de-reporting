@@ -309,58 +309,63 @@ def build_fact_ventes_et_objectifs(dim_temps, dim_geo, dim_prod, dim_client, dim
     sku_weights = np.array(sku_weights)
     sku_weights /= sku_weights.sum()
 
-    # Pré-calcul de la matrice agence x sku
-    records = []
-    client_ids = dim_client["client_id"].tolist()
+    # Pré-calcul de la matrice agence x sku (vectorisé globalement pour démarrage rapide)
+    ag_arr = np.array(ag_list)
+    sku_arr = np.array(sku_ids)
+    facteurs_all = dim_prod["facteur_hl_par_col"].values
+    client_arr = np.array(dim_client["client_id"].tolist())
     # 94.8% Traditionnel (DS), 5.2% Modern Trade / autres
-    client_probs = np.array([0.948] + [0.052 / (len(client_ids) - 1)] * (len(client_ids) - 1))
-    mv_list = dim_fv[dim_fv["role"] == "MV"]["matricule"].tolist()
+    client_probs = np.array([0.948] + [0.052 / (len(client_arr) - 1)] * (len(client_arr) - 1))
+    mv_arr = np.array(dim_fv[dim_fv["role"] == "MV"]["matricule"].tolist())
 
     # Volume journalier par année/mois
     jours_par_mois = temps_ouvres.groupby(["annee", "num_mois"])["date"].count().to_dict()
 
-    for _, t_row in temps_ouvres.iterrows():
-        yr, mo, dt = t_row["annee"], t_row["num_mois"], t_row["date"]
-        nb_j = jours_par_mois[(yr, mo)]
-        target_m = annual_targets[yr] * seasonality[mo]
-        # Bruit journalier réaliste (+/- 15%) + tendance légèrement positive en 2026 (sauf début déc -10% puis rattrapage)
-        perf_factor = 1.03 if (yr == 2026 and mo in [7, 11]) else (0.98 if yr == 2026 else 1.0)
+    dates_chunks, ag_chunks, sku_chunks, vols_chunks = [], [], [], []
+    n_ag, n_sku = len(ag_w), len(sku_weights)
+    for yr, mo, dt in zip(temps_ouvres["annee"].values, temps_ouvres["num_mois"].values, temps_ouvres["date"].values):
+        nb_j = jours_par_mois[(int(yr), int(mo))]
+        target_m = annual_targets[int(yr)] * seasonality[int(mo)]
+        perf_factor = 1.03 if (yr == 2026 and mo in (7, 11)) else (0.98 if yr == 2026 else 1.0)
         vol_jour = (target_m / nb_j) * perf_factor * rng.uniform(0.86, 1.16)
 
-        # Répartition sur agences & SKUs (avec légère variance aléatoire)
-        w_ag_j = ag_w * rng.uniform(0.92, 1.08, size=len(ag_w))
+        w_ag_j = ag_w * rng.uniform(0.92, 1.08, size=n_ag)
         w_ag_j /= w_ag_j.sum()
-        w_sku_j = sku_weights * rng.uniform(0.90, 1.10, size=len(sku_weights))
+        w_sku_j = sku_weights * rng.uniform(0.90, 1.10, size=n_sku)
         w_sku_j /= w_sku_j.sum()
 
-        # Matrice externe vol_jour * w_ag_j[:, None] * w_sku_j[None, :]
         mat = vol_jour * np.outer(w_ag_j, w_sku_j)
-        # Pour garder un volume de lignes optimal (~150k lignes), on vectorise
         ag_idx, sku_idx = np.nonzero(mat > 0.01)
         vols = np.round(mat[ag_idx, sku_idx], 3)
-        n = len(vols)
-        c_chosen = rng.choice(client_ids, size=n, p=client_probs)
-        mv_chosen = rng.choice(mv_list, size=n)
-        facteurs = dim_prod["facteur_hl_par_col"].values[sku_idx]
-        cols_vol = np.round(vols / facteurs, 1)
-        ca = np.round(vols * rng.uniform(375000, 415000, size=n), 0)
+        dates_chunks.append(np.full(len(vols), dt, dtype=object))
+        ag_chunks.append(ag_idx)
+        sku_chunks.append(sku_idx)
+        vols_chunks.append(vols)
 
-        df_day = pd.DataFrame({
-            "date": dt,
-            "code_agence": np.array(ag_list)[ag_idx],
-            "sku_id": np.array(sku_ids)[sku_idx],
-            "client_id": c_chosen,
-            "matricule_fv": mv_chosen,
-            "volume_hl": vols,
-            "volume_cols": cols_vol,
-            "ca_ar": ca,
-            "nb_commandes": rng.integers(1, 18, size=n),
-            "nb_references_activees": rng.integers(8, 21, size=n),
-            "type_vente": np.where(c_chosen == "CL_TRAD_DS", "Direct", "Indirect")
-        })
-        records.append(df_day)
+    all_dates = np.concatenate(dates_chunks)
+    all_ag_idx = np.concatenate(ag_chunks)
+    all_sku_idx = np.concatenate(sku_chunks)
+    all_vols = np.concatenate(vols_chunks)
+    total_n = len(all_vols)
 
-    fact_ventes = pd.concat(records, ignore_index=True)
+    c_chosen = rng.choice(client_arr, size=total_n, p=client_probs)
+    mv_chosen = rng.choice(mv_arr, size=total_n)
+    cols_vol = np.round(all_vols / facteurs_all[all_sku_idx], 1)
+    ca = np.round(all_vols * rng.uniform(375000, 415000, size=total_n), 0)
+
+    fact_ventes = pd.DataFrame({
+        "date": all_dates,
+        "code_agence": ag_arr[all_ag_idx],
+        "sku_id": sku_arr[all_sku_idx],
+        "client_id": c_chosen,
+        "matricule_fv": mv_chosen,
+        "volume_hl": all_vols,
+        "volume_cols": cols_vol,
+        "ca_ar": ca,
+        "nb_commandes": rng.integers(1, 18, size=total_n),
+        "nb_references_activees": rng.integers(8, 21, size=total_n),
+        "type_vente": np.where(c_chosen == "CL_TRAD_DS", "Direct", "Indirect"),
+    })
     return fact_ventes, fact_obj
 
 
@@ -634,11 +639,20 @@ class KPIEngine:
         self.raf = pd.read_sql("SELECT * FROM fact_activites_parc_froid", self.conn)
         self.conn.close()
 
-        # Enrichissement ventes
-        self.ventes = self.ventes.merge(self.dim_temps[["date", "annee", "num_mois", "semaine_iso", "est_jour_ouvre"]], on="date", how="left")
-        self.ventes = self.ventes.merge(self.dim_prod[["sku_id", "sku_nom", "marque", "segment", "sous_segment", "format"]], on="sku_id", how="left")
-        self.ventes = self.ventes.merge(self.dim_geo[["code_agence", "nom_agence", "drv_region", "responsable_drv"]], on="code_agence", how="left")
-        self.ventes = self.ventes.merge(self.dim_client[["client_id", "nom_client_enseigne", "canal_macro", "circuit", "typologie_pdv"]], on="client_id", how="left")
+        # Enrichissement ventes rapide par mapping dictionnaire (évite 4 merges lourds)
+        v = self.ventes
+        t_idx = self.dim_temps.drop_duplicates("date").set_index("date")
+        for col in ("annee", "num_mois", "semaine_iso", "est_jour_ouvre"):
+            v[col] = v["date"].map(t_idx[col].to_dict())
+        p_idx = self.dim_prod.drop_duplicates("sku_id").set_index("sku_id")
+        for col in ("sku_nom", "marque", "segment", "sous_segment", "format"):
+            v[col] = v["sku_id"].map(p_idx[col].to_dict())
+        g_idx = self.dim_geo.drop_duplicates("code_agence").set_index("code_agence")
+        for col in ("nom_agence", "drv_region", "responsable_drv"):
+            v[col] = v["code_agence"].map(g_idx[col].to_dict())
+        c_idx = self.dim_client.drop_duplicates("client_id").set_index("client_id")
+        for col in ("nom_client_enseigne", "canal_macro", "circuit", "typologie_pdv"):
+            v[col] = v["client_id"].map(c_idx[col].to_dict())
 
     def _safe_pct(self, num, den):
         return np.where(den > 0, (num - den) / den, 0.0)
@@ -2027,6 +2041,35 @@ def load_all_kpis(ref_date_str):
     }
 
 
+def _read_png_bytes(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+@st.cache_data(show_spinner=False)
+def load_cached_dashboard_charts(ref_date_str):
+    kpis = load_all_kpis(ref_date_str)
+    m = kpis["mensuel"]
+    return {
+        "st_mix": _read_png_bytes(plot_mix_bars(kpis["cocor"]["df_mix"], filename="st_mix.png", dark_mode=True)),
+        "st_hist": _read_png_bytes(plot_historique_1993_2026(m["hist_m"], "st_hist.png", dark_mode=True)),
+        "st_daily": _read_png_bytes(plot_ventes_journalieres(m["v_daily"], "st_daily.png", dark_mode=True)),
+        "st_cage": _read_png_bytes(plot_stock_cageots(m["st_cage"], "st_cage.png", dark_mode=True)),
+        "st_el": _read_png_bytes(plot_eleader_tendance(m["eleader"], "st_el.png", dark_mode=True)),
+        "st_pm": _read_png_bytes(plot_peintures_murales(m["peintures"], "st_pm.png", dark_mode=True)),
+    }
+
+
+@st.cache_data(show_spinner=False)
+def load_cached_dn_charts(ref_date_str, sel_sku, sel_typo):
+    kpis = load_all_kpis(ref_date_str)
+    dn_all = kpis["cocor"]["dn_all"]
+    sub_dn = dn_all[(dn_all["sku_id"] == sel_sku) & (dn_all["typologie_pdv"] == sel_typo)].sort_values("semaine_iso")
+    p_dn = plot_dn_combo(sub_dn, f"Volume & DN (%) — {sel_sku} ({sel_typo})", "st_dn.png", dark_mode=True)
+    p_qa = plot_qana_line(sub_dn, f"QA / NA (cols) — {sel_sku} ({sel_typo})", "st_qana.png", dark_mode=True)
+    return _read_png_bytes(p_dn), _read_png_bytes(p_qa)
+
+
 def style_pct_df(df, pct_cols):
     def color_cell(val):
         if isinstance(val, (int, float)):
@@ -2081,6 +2124,7 @@ def save_uploaded_media(slot_key, uploaded_files):
     return saved
 
 
+@st.cache_data(show_spinner=False)
 def build_excel_template_bytes():
     """Exporte un classeur Excel multi-onglets contenant les 16 tables avec les colonnes exactes."""
     ensure_data()
@@ -2621,7 +2665,7 @@ def main():
             type=["xlsx", "xls", "csv"],
             accept_multiple_files=True,
         )
-        if up_files and st.button("📥 Importer les données", type="primary", use_container_width=True):
+        if up_files and st.button("📥 Importer les données", type="primary", width="stretch"):
             with st.spinner("Mise à jour du Data Warehouse DCM..."):
                 upd = ingest_uploaded_files(up_files)
                 st.cache_data.clear()
@@ -2635,7 +2679,7 @@ def main():
             data=build_excel_template_bytes(),
             file_name="Modele_Donnees_STAR_DCM.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+            width="stretch",
         )
 
         with st.expander("🖼️ 2. Visuels & Photos (optionnel)"):
@@ -2654,7 +2698,7 @@ def main():
                     st.caption(f"✓ {slot_lbl} chargé")
 
         st.divider()
-        if st.button("🔄 Régénérer les données synthétiques", use_container_width=True):
+        if st.button("🔄 Régénérer les données synthétiques", width="stretch"):
             generate_all()
             st.cache_data.clear()
             st.success("Base de données régénérée !")
@@ -2663,29 +2707,30 @@ def main():
         st.subheader("Export PowerPoint (.pptx)")
         kpis = load_all_kpis(ref_str)
 
-        if st.button("Générer CODIR (7 slides)", use_container_width=True):
+        if st.button("Générer CODIR (7 slides)", width="stretch"):
             path = build_codir(kpis["codir"], ref_date=ref_str)
             with open(path, "rb") as f:
                 st.download_button("⬇️ Télécharger CODIR.pptx", f, file_name=os.path.basename(path),
                                    mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                                   use_container_width=True)
+                                   width="stretch")
 
-        if st.button("Générer COCOR (17 slides)", use_container_width=True):
+        if st.button("Générer COCOR (17 slides)", width="stretch"):
             path = build_cocor(kpis["cocor"], ref_date=ref_str)
             with open(path, "rb") as f:
                 st.download_button("⬇️ Télécharger COCOR.pptx", f, file_name=os.path.basename(path),
                                    mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                                   use_container_width=True)
+                                   width="stretch")
 
-        if st.button("Générer Mensuel (28 slides)", use_container_width=True):
+        if st.button("Générer Mensuel (28 slides)", width="stretch"):
             path = build_mensuel(kpis["mensuel"], kpis["codir"], ref_date=ref_str)
             with open(path, "rb") as f:
                 st.download_button("⬇️ Télécharger Mensuel.pptx", f, file_name=os.path.basename(path),
                                    mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                                   use_container_width=True)
+                                   width="stretch")
 
     # --- EN-TÊTE ---
     render_star_hero(ref_str)
+    dash_charts = load_cached_dashboard_charts(ref_str)
 
     tab_codir, tab_cocor, tab_mensuel, tab_data = st.tabs([
         "📊 CODIR / Revue Hebdo",
@@ -2709,12 +2754,12 @@ def main():
         col_l, col_r = st.columns([1.1, 1.2])
         with col_l:
             st.subheader("Ventes par Segment")
-            st.dataframe(style_pct_df(kpis["codir"]["df_seg"], ["vs BU R0", "vs A-1", "vs A-2"]), use_container_width=True)
+            st.dataframe(style_pct_df(kpis["codir"]["df_seg"], ["vs BU R0", "vs A-1", "vs A-2"]), width="stretch")
             st.subheader("Ventes par DRV")
-            st.dataframe(style_pct_df(kpis["codir"]["df_drv"], ["vs A-1", "vs A-2", "% BU"]), use_container_width=True)
+            st.dataframe(style_pct_df(kpis["codir"]["df_drv"], ["vs A-1", "vs A-2", "% BU"]), width="stretch")
         with col_r:
             st.subheader("Ventes par Agence")
-            st.dataframe(style_pct_df(kpis["codir"]["df_ag"], ["vs A-1", "vs A-2", "% BU"]), use_container_width=True, height=520)
+            st.dataframe(style_pct_df(kpis["codir"]["df_ag"], ["vs A-1", "vs A-2", "% BU"]), width="stretch", height=520)
 
         st.divider()
         col_dc, col_rup, col_cred = st.columns(3)
@@ -2726,10 +2771,10 @@ def main():
                 st.metric(lbl, f"{d['taux_dc_pct']:.1f}%", f"{d['ecart_dc_btls']:+,.0f} btls".replace(",", " "))
         with col_rup:
             st.subheader("Suivi Ruptures")
-            st.dataframe(kpis["codir"]["rup_ag"], use_container_width=True)
+            st.dataframe(kpis["codir"]["rup_ag"], width="stretch")
         with col_cred:
             st.subheader("Suivi Crédit (N vs N-1 / N-2)")
-            st.dataframe(kpis["codir"]["credit"], use_container_width=True)
+            st.dataframe(kpis["codir"]["credit"], width="stretch")
 
     # =========================================================================
     # ONGLET 2 : COCOR
@@ -2743,22 +2788,21 @@ def main():
         k4.metric("Cap Mois en cours", f"{cd['real_mois']:,.0f} hl".replace(",", " "), f"{cd['pct_mois']:.1%} du cap")
 
         st.subheader("Situation MIX / Segment")
-        img_mix = plot_mix_bars(kpis["cocor"]["df_mix"], filename="st_mix.png", dark_mode=True)
-        st.image(img_mix, use_container_width=True)
-        st.dataframe(kpis["cocor"]["df_mix"], use_container_width=True)
+        st.image(dash_charts["st_mix"], width="stretch")
+        st.dataframe(kpis["cocor"]["df_mix"], width="stretch")
 
         st.subheader("Évolution DN & QA/NA en Cols")
         dn_all = kpis["cocor"]["dn_all"]
         c_sku, c_typo = st.columns(2)
         sel_sku = c_sku.selectbox("SKU", sorted(dn_all["sku_id"].unique()))
         sel_typo = c_typo.selectbox("Typologie PDV", sorted(dn_all["typologie_pdv"].unique()))
-        sub_dn = dn_all[(dn_all["sku_id"] == sel_sku) & (dn_all["typologie_pdv"] == sel_typo)].sort_values("semaine_iso")
+        dn_bytes, qana_bytes = load_cached_dn_charts(ref_str, sel_sku, sel_typo)
         g1, g2 = st.columns(2)
-        g1.image(plot_dn_combo(sub_dn, f"Volume & DN (%) — {sel_sku} ({sel_typo})", "st_dn.png", dark_mode=True), use_container_width=True)
-        g2.image(plot_qana_line(sub_dn, f"QA / NA (cols) — {sel_sku} ({sel_typo})", "st_qana.png", dark_mode=True), use_container_width=True)
+        g1.image(dn_bytes, width="stretch")
+        g2.image(qana_bytes, width="stretch")
 
         st.subheader("Stock Energy Critique / Rupture")
-        st.dataframe(kpis["cocor"]["st_en"][kpis["cocor"]["st_en"]["statut_agence"] != "OK"], use_container_width=True)
+        st.dataframe(kpis["cocor"]["st_en"][kpis["cocor"]["st_en"]["statut_agence"] != "OK"], width="stretch")
 
     # =========================================================================
     # ONGLET 3 : REPORTING MENSUEL
@@ -2766,28 +2810,28 @@ def main():
     with tab_mensuel:
         m = kpis["mensuel"]
         st.subheader("Historique Long Terme (1993–2026)")
-        st.image(plot_historique_1993_2026(m["hist_m"], "st_hist.png", dark_mode=True), use_container_width=True)
+        st.image(dash_charts["st_hist"], width="stretch")
 
         col_m1, col_m2 = st.columns([1.3, 1])
         with col_m1:
             st.subheader("Synthèse par Segment (Mois)")
-            st.dataframe(style_pct_df(m["seg_mois"], ["% A-1", "% Bud", "% A-2"]), use_container_width=True)
+            st.dataframe(style_pct_df(m["seg_mois"], ["% A-1", "% Bud", "% A-2"]), width="stretch")
         with col_m2:
             st.subheader("Ventes Journalières (hl)")
-            st.image(plot_ventes_journalieres(m["v_daily"], "st_daily.png", dark_mode=True), use_container_width=True)
+            st.image(dash_charts["st_daily"], width="stretch")
 
         st.subheader("Stock Moyen Cageots & e-Leader")
         c_st1, c_st2 = st.columns(2)
-        c_st1.image(plot_stock_cageots(m["st_cage"], "st_cage.png", dark_mode=True), use_container_width=True)
-        c_st2.image(plot_eleader_tendance(m["eleader"], "st_el.png", dark_mode=True), use_container_width=True)
+        c_st1.image(dash_charts["st_cage"], width="stretch")
+        c_st2.image(dash_charts["st_el"], width="stretch")
 
         c_tr1, c_tr2 = st.columns(2)
         with c_tr1:
             st.subheader("Peintures Murales")
-            st.image(plot_peintures_murales(m["peintures"], "st_pm.png", dark_mode=True), use_container_width=True)
+            st.image(dash_charts["st_pm"], width="stretch")
         with c_tr2:
             st.subheader("Gestion Parc Froid (RAF)")
-            st.dataframe(m["raf"], use_container_width=True)
+            st.dataframe(m["raf"], width="stretch")
 
     # =========================================================================
     # ONGLET 4 : EXPLORATEUR DATA WAREHOUSE
@@ -2798,7 +2842,7 @@ def main():
         sel_tbl = st.selectbox("Choisir une table", csv_files)
         df_tbl = pd.read_csv(os.path.join(DATA_DIR, sel_tbl))
         st.write(f"**{sel_tbl}** — {len(df_tbl):,} lignes × {len(df_tbl.columns)} colonnes")
-        st.dataframe(df_tbl.head(200), use_container_width=True)
+        st.dataframe(df_tbl.head(200), width="stretch")
         st.download_button(f"⬇️ Télécharger {sel_tbl}", df_tbl.to_csv(index=False).encode("utf-8-sig"),
                            file_name=sel_tbl, mime="text/csv")
 
