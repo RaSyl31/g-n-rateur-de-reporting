@@ -3387,12 +3387,19 @@ def main():
         dc_d1 = pd.to_datetime(st.session_state.get("dc_d1", "2026-11-24")).strftime("%Y-%m-%d")
         dc_d2 = pd.to_datetime(st.session_state.get("dc_d2", "2026-11-30")).strftime("%Y-%m-%d")
         dc_d3 = pd.to_datetime(st.session_state.get("dc_d3", "2026-12-09")).strftime("%Y-%m-%d")
+        def _file_sig(fname):
+            fp = os.path.join(DATA_DIR, fname)
+            return (os.path.getsize(fp), round(os.path.getmtime(fp), 2)) if os.path.exists(fp) else None
+
         cocor_key = (
             cocor_obj_ann,
             cocor_obj_dec,
             cocor_tot_j,
             tuple((s, 0.0 if s == "7-VIN" else float(st.session_state.get(f"mix_{s}", DEFAULT_MIX_OBJ_R2[s]))) for s in SEGMENTS),
             (dc_d1, dc_d2, dc_d3),
+            _file_sig("fact_real_a_date.csv"),
+            _file_sig("fact_deconsignation_daily.csv"),
+            _file_sig("fact_ventes_journalieres.csv"),
         )
 
         st.divider()
@@ -3533,17 +3540,63 @@ def main():
                 d_cols[1].date_input("Situation 2", value=pd.to_datetime("2026-11-30"), key="dc_d2")
                 d_cols[2].date_input("Situation 3", value=pd.to_datetime("2026-12-09"), key="dc_d3")
 
+        rad_path_csv = os.path.join(DATA_DIR, "fact_real_a_date.csv")
+        dc_path_csv = os.path.join(DATA_DIR, "fact_deconsignation_daily.csv")
+        rad_ok = os.path.exists(rad_path_csv)
+        dc_ok = os.path.exists(dc_path_csv)
+        if rad_ok and dc_ok:
+            st.caption("✓ Sources COCOR actives : **Réal à date** (volumes) & **data decons** (déconsignation) importés.")
+        else:
+            missing_src = []
+            if not rad_ok:
+                missing_src.append("`Réal à date.xlsx` (volumes)")
+            if not dc_ok:
+                missing_src.append("`data decons.xlsx` (déconsignation)")
+            st.warning(f"⚠️ Données synthétiques actives pour {', '.join(missing_src)}. Importez vos fichiers Power BI dans **Importer Données COCOR** ci-dessus pour obtenir les chiffres réels (ex. 4 348 436 HL projetés).")
+
         cd = kpis["cocor"]["countdown"]
         k1, k2, k3, k4 = st.columns(4)
         k1.metric("Compte à Rebours", f"{cd['reste_j']} j restants", f"{cd['trav']}/{cd['total_j']} j travaillés")
         k2.metric("Cumul Réalisé YTD", f"{cd['cumul_real']:,.0f} hl".replace(",", " "), f"{cd['pct_annuel']:.1%} de l'objectif")
-        k3.metric("Atterrissage Projeté", f"{cd['atterrissage']:,.0f} hl".replace(",", " "), f"Obj: {cd['obj_annuel']:,.0f} hl".replace(",", " "))
+        k3.metric("Projeté Fin d'Année", f"{cd['proj_fin_annee']:,.0f} hl".replace(",", " "), f"Cap Déc: {cd['atterrissage']:,.0f} hl".replace(",", " "))
         k4.metric("Cap Mois en cours", f"{cd['real_mois']:,.0f} hl".replace(",", " "), f"{cd['pct_mois']:.1%} du cap")
 
         st.subheader("Situation MIX / Segment — Réel à Date vs Mix Obj R2 26 vs Projeté Fin d'Année")
         st.image(dash_charts["st_mix"], width="stretch")
-        df_mix_disp = kpis["cocor"]["df_mix"].drop(columns=[c for c in ["stopped"] if c in kpis["cocor"]["df_mix"].columns])
-        st.dataframe(df_mix_disp, width="stretch")
+        df_m_raw = kpis["cocor"]["df_mix"]
+        disp_rows = []
+        for seg_name, r in df_m_raw.iterrows():
+            disp_rows.append({
+                "Segment": "7-VIN (ARRÊTÉ)" if r.get("stopped", False) else seg_name,
+                "Réalisé Cumul (HL)": f"{int(round(r['Réalisé Cumul'])):,}".replace(",", " "),
+                "Mix Réel (%)": f"{r['Mix Réel %']*100:.2f}%",
+                "Mix Obj. R2 26 (%)": f"{r['Mix Obj R2 %']*100:.2f}%",
+                "Écart Mix (pts)": f"{r['Écart Mix (pts)']:+.2f} pts",
+                "Obj. Annuel R2 (HL)": f"{int(round(r['Obj Annuel R2'])):,}".replace(",", " "),
+                "Reste Annuel (HL)": f"{int(round(r['Reste Annuel'])):,}".replace(",", " "),
+                "Réalisé Déc. (HL)": f"{int(round(r['Réalisé Déc'])):,}".replace(",", " "),
+                "Cible Déc R2 (HL)": f"{int(round(r['Cible Déc R2'])):,}".replace(",", " "),
+                "Reste Déc. (HL)": f"{int(round(r['Reste Déc'])):,}".replace(",", " "),
+                "Cadence Déc. (HL/j)": f"{r['Cadence (HL/j)']:,.1f}".replace(",", " "),
+                "Proj. Fin d'Année (HL)": f"{int(round(r['Proj Fin Année'])):,}".replace(",", " "),
+                "Mix Projeté (%)": f"{r['Mix Projeté %']*100:.2f}%",
+            })
+        disp_rows.append({
+            "Segment": "Total",
+            "Réalisé Cumul (HL)": f"{int(round(df_m_raw['Réalisé Cumul'].sum())):,}".replace(",", " "),
+            "Mix Réel (%)": f"{df_m_raw['Mix Réel %'].sum()*100:.2f}%",
+            "Mix Obj. R2 26 (%)": f"{df_m_raw['Mix Obj R2 %'].sum()*100:.2f}%",
+            "Écart Mix (pts)": "—",
+            "Obj. Annuel R2 (HL)": f"{int(round(df_m_raw['Obj Annuel R2'].sum())):,}".replace(",", " "),
+            "Reste Annuel (HL)": f"{int(round(df_m_raw['Reste Annuel'].sum())):,}".replace(",", " "),
+            "Réalisé Déc. (HL)": f"{int(round(df_m_raw['Réalisé Déc'].sum())):,}".replace(",", " "),
+            "Cible Déc R2 (HL)": f"{int(round(df_m_raw['Cible Déc R2'].sum())):,}".replace(",", " "),
+            "Reste Déc. (HL)": f"{int(round(df_m_raw['Reste Déc'].sum())):,}".replace(",", " "),
+            "Cadence Déc. (HL/j)": f"{df_m_raw['Cadence (HL/j)'].sum():,.1f}".replace(",", " "),
+            "Proj. Fin d'Année (HL)": f"{int(round(df_m_raw['Proj Fin Année'].sum())):,}".replace(",", " "),
+            "Mix Projeté (%)": f"{df_m_raw['Mix Projeté %'].sum()*100:.2f}%",
+        })
+        st.dataframe(pd.DataFrame(disp_rows), width="stretch", hide_index=True)
 
         st.subheader(f"Déconsignation — 3 Situations ({dc_d1} · {dc_d2} · {dc_d3})")
         dc_sl = kpis["cocor"]["dc_slides"]
