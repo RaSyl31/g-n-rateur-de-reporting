@@ -1545,7 +1545,7 @@ def add_styled_table(slide, left, top, width, height, headers, rows, col_widths=
 
             # Coloration conditionnelle
             cell.fill.solid()
-            if j in pct_cols and isinstance(val, str) and ("%" in val or "pts" in val):
+            if j in pct_cols and isinstance(val, str) and ("%" in val or "pts" in val or val.startswith("+") or val.startswith("-")):
                 try:
                     num = float(val.replace("%", "").replace("pts", "").replace("+", "").replace(" ", "").replace(",", "."))
                     if num > 0:
@@ -3526,7 +3526,15 @@ def main():
             "Proj. Fin d'Année (HL)": f"{int(round(df_m_raw['Proj Fin Année'].sum())):,}".replace(",", " "),
             "Mix Projeté (%)": f"{df_m_raw['Mix Projeté %'].sum()*100:.2f}%",
         })
-        st.dataframe(pd.DataFrame(disp_rows), width="stretch", hide_index=True)
+        def _style_ecart_pts(val):
+            s = str(val).strip()
+            if s.startswith("+"):
+                return "background-color: rgba(16, 185, 129, 0.22); color: #4ADE80; font-weight: bold;"
+            if s.startswith("-") and s != "—":
+                return "background-color: rgba(239, 68, 68, 0.22); color: #F87171; font-weight: bold;"
+            return ""
+        df_mix_show = pd.DataFrame(disp_rows)
+        st.dataframe(df_mix_show.style.map(_style_ecart_pts, subset=["Écart Mix (pts)"]), width="stretch", hide_index=True)
 
         st.subheader(f"Déconsignation — 3 Situations ({dc_d1} · {dc_d2} · {dc_d3})")
         dc_sl = kpis["cocor"]["dc_slides"]
