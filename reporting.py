@@ -3484,7 +3484,7 @@ def main():
         k3.metric("Projeté Fin d'Année", f"{cd['proj_fin_annee']:,.0f} hl".replace(",", " "), f"Cap Déc: {cd['atterrissage']:,.0f} hl".replace(",", " "))
         k4.metric("Cap Mois en cours", f"{cd['real_mois']:,.0f} hl".replace(",", " "), f"{cd['pct_mois']:.1%} du cap")
 
-        st.subheader("Situation MIX / Segment — Réel à Date vs Mix Obj R2 26 vs Projeté Fin d'Année")
+        st.subheader(f"Situation MIX / Segment — Réel à Date (au {cd.get('cocor_ref_date', ref_str)}) vs Mix Obj R2 26 vs Projeté Fin d'Année")
         st.image(dash_charts["st_mix"], width="stretch")
         df_m_raw = kpis["cocor"]["df_mix"]
         disp_rows = []
