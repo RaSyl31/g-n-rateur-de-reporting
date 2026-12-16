@@ -16,6 +16,7 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
 import streamlit as st
 from pptx import Presentation
 from pptx.util import Inches, Pt
@@ -156,6 +157,26 @@ SEGMENT_WEIGHTS = {
     "3-ENERGY": 0.011,
     "5-ALCOMIX": 0.0068,
     "7-VIN": 0.0002,
+}
+
+DEFAULT_COCOR_OBJ_ANNUEL = 4300000
+DEFAULT_COCOR_OBJ_DEC = 450000
+DEFAULT_COCOR_JOURS_DEC = 28
+DEFAULT_MIX_OBJ_R2 = {
+    "1-BIERES": 50.56,
+    "2-BG": 28.19,
+    "3-ENERGY": 0.99,
+    "4-EAUX": 19.31,
+    "5-ALCOMIX": 0.95,
+    "7-VIN": 0.00,
+}
+DEC_PV_SEM_FORECAST = {
+    "1-BIERES": 225852.0,
+    "2-BG": 128162.0,
+    "3-ENERGY": 6281.0,
+    "4-EAUX": 87942.0,
+    "5-ALCOMIX": 2103.0,
+    "7-VIN": 0.0,
 }
 
 # Onglets de navigation du Reporting Mensuel
@@ -638,6 +659,14 @@ class KPIEngine:
         self.anim = pd.read_sql("SELECT * FROM fact_activites_animations", self.conn)
         self.peintures = pd.read_sql("SELECT * FROM fact_activites_peintures", self.conn)
         self.raf = pd.read_sql("SELECT * FROM fact_activites_parc_froid", self.conn)
+        try:
+            self.real_a_date = pd.read_sql("SELECT * FROM fact_real_a_date", self.conn)
+        except Exception:
+            self.real_a_date = pd.DataFrame(columns=["date", "segment", "volume_hl"])
+        try:
+            self.decons_daily = pd.read_sql("SELECT * FROM fact_deconsignation_daily", self.conn)
+        except Exception:
+            self.decons_daily = pd.DataFrame(columns=["date", "emballage", "agence", "cons_btl", "decons_btl"])
         self.conn.close()
 
         # Enrichissement ventes rapide par mapping dictionnaire (évite 4 merges lourds)
@@ -761,42 +790,169 @@ class KPIEngine:
     # =========================================================================
     # 2. KPIs COCOR
     # =========================================================================
-    def get_cocor_kpis(self):
-        # S&OP 12 mois glissants (ex: Déc 2026 -> Nov 2027)
+    def _compute_decons_slides_data(self, dc_dates):
+        d1, d2, d3 = dc_dates
+        has_daily = hasattr(self, "decons_daily") and not self.decons_daily.empty
+
+        def _agg_period(df_sub):
+            if df_sub.empty:
+                return 0.0, 0, pd.DataFrame(columns=["agence", "taux_dc_pct", "ecart_dc_btls"])
+            g = df_sub.groupby("agence", as_index=False)[["cons_btl", "decons_btl"]].sum()
+            g["ecart_dc_btls"] = (g["decons_btl"] - g["cons_btl"]).round(0).astype(int)
+            g["taux_dc_pct"] = np.where(g["cons_btl"] > 0, (g["decons_btl"] / g["cons_btl"]) * 100.0, 100.0)
+            g = g.sort_values("taux_dc_pct", ascending=True).reset_index(drop=True)
+            tot_c = df_sub["cons_btl"].sum()
+            tot_d = df_sub["decons_btl"].sum()
+            tot_tx = (tot_d / tot_c * 100.0) if tot_c > 0 else 100.0
+            tot_ec = int(round(tot_d - tot_c))
+            return tot_tx, tot_ec, g[["agence", "taux_dc_pct", "ecart_dc_btls"]]
+
+        if has_daily:
+            df = self.decons_daily.copy()
+            df["dt"] = pd.to_datetime(df["date"])
+
+            def _win(df_src, dt_str, mode):
+                dt_end = pd.to_datetime(dt_str)
+                if mode == "MOIS":
+                    dt_start = dt_end.replace(day=1)
+                elif mode == "CUMUL_ANNEE":
+                    dt_start = dt_end.replace(month=1, day=1)
+                else:
+                    dt_start = dt_end - pd.Timedelta(days=364)
+                return _agg_period(df_src[(df_src["dt"] >= dt_start) & (df_src["dt"] <= dt_end)])
+
+            global_periods = {
+                "MOIS": _win(df, d3, "MOIS"),
+                "CUMUL_ANNEE": _win(df, d3, "CUMUL_ANNEE"),
+                "12_MOIS_GLISSANT": _win(df, d3, "12_MOIS_GLISSANT"),
+            }
+            emb_defs = [
+                ("Brune 50", df[df["emballage"] == "50 CL BRUNE"]),
+                ("Verte 33", df[df["emballage"].isin(["33CL STD VERTE", "33CL BREMER VERTE"])]),
+                ("65 Verte", df[df["emballage"] == "65 VERTE"]),
+            ]
+            emb_slides = {}
+            for emb_name, df_e in emb_defs:
+                _, mois_ec, _ = _win(df_e, d3, "MOIS")
+                emb_slides[emb_name] = {
+                    "mois_ecart": mois_ec,
+                    "dates": {dt_s: _win(df_e, dt_s, "12_MOIS_GLISSANT") for dt_s in dc_dates},
+                }
+            return {"source": "daily", "dc_dates": dc_dates, "global": global_periods, "emballages": emb_slides}
+
+        # Fallback synthétique si data decons.xlsx non encore uploadé
+        geo_map = self.dim_geo.set_index("code_agence")["nom_agence"].to_dict()
+        dc_df = self.dc.copy()
+        dc_df["agence"] = dc_df["code_agence"].map(geo_map).fillna(dc_df["code_agence"])
+        avail_dts = sorted(dc_df["date_situation"].unique())
+        last_dt = avail_dts[-1] if avail_dts else d3
+
+        def _synth_block(emb_lbl, per_lbl, dt_target):
+            dt_use = dt_target if dt_target in avail_dts else last_dt
+            sub = dc_df[(dc_df["type_emballage"] == emb_lbl) & (dc_df["periode_type"] == per_lbl) & (dc_df["date_situation"] == dt_use)]
+            sub = sub.sort_values("taux_dc_pct", ascending=True).reset_index(drop=True)
+            tx = float(sub["taux_dc_pct"].mean()) if len(sub) else 0.0
+            ec = int(sub["ecart_dc_btls"].sum()) if len(sub) else 0
+            return tx, ec, sub[["agence", "taux_dc_pct", "ecart_dc_btls"]]
+
+        global_periods = {
+            "MOIS": _synth_block("Global", "MOIS", d3),
+            "CUMUL_ANNEE": _synth_block("Global", "CUMUL_ANNEE", d3),
+            "12_MOIS_GLISSANT": _synth_block("Global", "12_MOIS_GLISSANT", d3),
+        }
+        emb_slides = {}
+        for emb_name in ["Brune 50", "Verte 33", "65 Verte"]:
+            _, mois_ec, _ = _synth_block(emb_name, "MOIS", d3)
+            emb_slides[emb_name] = {
+                "mois_ecart": mois_ec,
+                "dates": {dt_s: _synth_block(emb_name, "12_MOIS_GLISSANT", dt_s) for dt_s in dc_dates},
+            }
+        return {"source": "synth", "dc_dates": dc_dates, "global": global_periods, "emballages": emb_slides}
+
+    def get_cocor_kpis(self, cocor_params=None):
+        p = cocor_params or {}
+        obj_annuel = float(p.get("obj_annuel", DEFAULT_COCOR_OBJ_ANNUEL))
+        obj_dec = float(p.get("obj_dec", DEFAULT_COCOR_OBJ_DEC))
+        total_j = int(p.get("total_j_dec", DEFAULT_COCOR_JOURS_DEC))
+        mix_obj_dict = p.get("mix_obj_dict", DEFAULT_MIX_OBJ_R2)
+        dc_dates = list(p.get("dc_dates", ["2026-11-24", "2026-11-30", "2026-12-09"]))
+
+        # S&OP 12 mois glissants
         sop_26 = self.obj[self.obj["annee"] == 2026].groupby(["num_mois", "segment"])["demand_plan_sop_hl"].sum().unstack(0)
         sop_27 = self.obj[self.obj["annee"] == 2027].groupby(["num_mois", "segment"])["demand_plan_sop_hl"].sum().unstack(0)
-        real_ytd = self.ventes[(self.ventes["annee"] == self.yr) & (self.ventes["date"] <= self.ref_str)].groupby("segment")["volume_hl"].sum()
 
-        # Compte à rebours Volume Annuel
-        obj_annuel = self.obj[self.obj["annee"] == self.yr]["objectif_r2_hl"].sum()
-        cumul_real = self.ventes[(self.ventes["annee"] == self.yr) & (self.ventes["date"] <= self.ref_str)]["volume_hl"].sum()
-        reste_annuel = max(obj_annuel - cumul_real, 0)
-        trav, total_j, reste_j = self.get_working_days_info()
-        v_m = self.ventes[(self.ventes["annee"] == self.yr) & (self.ventes["num_mois"] == self.mo) & (self.ventes["date"] <= self.ref_str)]
-        real_mois = v_m["volume_hl"].sum()
-        obj_mois = self.obj[(self.obj["annee"] == self.yr) & (self.obj["num_mois"] == self.mo)]["objectif_r2_hl"].sum()
-        reste_mois = max(obj_mois - real_mois, 0)
+        # Source Réalisé à Date (priorité à fact_real_a_date si uploadé)
+        if hasattr(self, "real_a_date") and not self.real_a_date.empty:
+            rad = self.real_a_date[self.real_a_date["date"] <= self.ref_str].copy()
+            rad["dt"] = pd.to_datetime(rad["date"])
+            real_ytd = rad[rad["dt"].dt.year == self.yr].groupby("segment")["volume_hl"].sum()
+            dec_real_seg = rad[(rad["dt"].dt.year == self.yr) & (rad["dt"].dt.month == self.mo)].groupby("segment")["volume_hl"].sum()
+        else:
+            v_ytd = self.ventes[(self.ventes["annee"] == self.yr) & (self.ventes["date"] <= self.ref_str)]
+            v_m = v_ytd[v_ytd["num_mois"] == self.mo]
+            real_ytd = v_ytd.groupby("segment")["volume_hl"].sum()
+            dec_real_seg = v_m.groupby("segment")["volume_hl"].sum()
+
+        # Jours travaillés en Décembre (sur base 28 jours prévus par défaut)
+        trav_calc, _, _ = self.get_working_days_info()
+        trav = min(trav_calc, total_j)
+        reste_j = max(0, total_j - trav)
+
+        cumul_real = float(real_ytd.reindex(SEGMENTS).fillna(0).sum())
+        real_mois = float(dec_real_seg.reindex(SEGMENTS).fillna(0).sum())
+        prior_year_real = max(0.0, cumul_real - real_mois)
+        reste_annuel = max(0.0, obj_annuel - cumul_real)
+        reste_mois = max(0.0, obj_dec - real_mois)
+
+        cadence_req = reste_annuel / max(reste_j, 1)
         cadence_mois_req = reste_mois / max(reste_j, 1)
         moy_mois = real_mois / max(trav, 1)
-        atterrissage = cumul_real + moy_mois * total_j - real_mois
+        pace_diff = moy_mois - cadence_req
+        atterrissage = prior_year_real + obj_dec
 
-        # Mix / Segment
-        mix_real = self.ventes[(self.ventes["annee"] == self.yr) & (self.ventes["date"] <= self.ref_str)].groupby("segment")["volume_hl"].sum()
-        mix_obj = self.obj[self.obj["annee"] == self.yr].groupby("segment")["objectif_r2_hl"].sum()
-        mix_m_real = v_m.groupby("segment")["volume_hl"].sum()
-        mix_m_obj = self.obj[(self.obj["annee"] == self.yr) & (self.obj["num_mois"] == self.mo)].groupby("segment")["objectif_r2_hl"].sum()
-        df_mix = pd.DataFrame({
-            "Réalisé Cumul": mix_real,
-            "Obj Annuel R2": mix_obj,
-            "Réalisé Mois": mix_m_real,
-            "Cible Mois R2": mix_m_obj,
-        }).fillna(0)
-        df_mix["Mix Réel %"] = df_mix["Réalisé Cumul"] / df_mix["Réalisé Cumul"].sum()
-        df_mix["Mix Obj R2 %"] = df_mix["Obj Annuel R2"] / df_mix["Obj Annuel R2"].sum()
-        df_mix["Écart Mix (pts)"] = (df_mix["Mix Réel %"] - df_mix["Mix Obj R2 %"]) * 100
-        df_mix["Reste Annuel"] = np.maximum(df_mix["Obj Annuel R2"] - df_mix["Réalisé Cumul"], 0)
-        df_mix["Reste Mois"] = np.maximum(df_mix["Cible Mois R2"] - df_mix["Réalisé Mois"], 0)
-        df_mix["Cadence (HL/j)"] = df_mix["Reste Mois"] / max(reste_j, 1)
+        # Mix / Segment (Réalisé Cumul + Obj R2 26 + Projeté Fin d'Année)
+        mix_rows = []
+        active_mix_sum = sum(float(mix_obj_dict.get(s, 0.0)) for s in SEGMENTS if s != "7-VIN")
+        mix_scale = (100.0 / active_mix_sum) if active_mix_sum > 100.0 else 1.0
+
+        for seg in SEGMENTS:
+            stopped = (seg == "7-VIN")
+            act = float(real_ytd.get(seg, 0.0))
+            dec_act = 0.0 if stopped else float(dec_real_seg.get(seg, 0.0))
+            mix_real_pct = (act / cumul_real) if cumul_real > 0 else 0.0
+            raw_m = 0.0 if stopped else float(mix_obj_dict.get(seg, 0.0))
+            mix_obj_pct = (raw_m * mix_scale / 100.0) if not stopped else 0.0
+            ecart_pts = (mix_real_pct - mix_obj_pct) * 100.0
+
+            obj_ann_r2 = act if stopped else (obj_annuel * mix_obj_pct)
+            rem_ann_r2 = 0.0 if stopped else max(0.0, obj_ann_r2 - act)
+            prior_seg = max(0.0, act - dec_act)
+            cible_dec_r2 = 0.0 if stopped else max(0.0, obj_ann_r2 - prior_seg)
+            rem_dec_r2 = 0.0 if stopped else max(0.0, cible_dec_r2 - dec_act)
+            cad_dec = 0.0 if stopped else (rem_dec_r2 / max(reste_j, 1))
+
+            pv_sem_dec = 0.0 if stopped else float(DEC_PV_SEM_FORECAST.get(seg, 0.0))
+            proj_fin_annee = act if stopped else (prior_seg + pv_sem_dec)
+
+            mix_rows.append({
+                "Segment": seg,
+                "Réalisé Cumul": act,
+                "Mix Réel %": mix_real_pct,
+                "Mix Obj R2 %": mix_obj_pct,
+                "Écart Mix (pts)": ecart_pts,
+                "Obj Annuel R2": obj_ann_r2,
+                "Reste Annuel": rem_ann_r2,
+                "Réalisé Déc": dec_act,
+                "Cible Déc R2": cible_dec_r2,
+                "Reste Déc": rem_dec_r2,
+                "Cadence (HL/j)": cad_dec,
+                "Proj Fin Année": proj_fin_annee,
+                "stopped": stopped,
+            })
+
+        df_mix = pd.DataFrame(mix_rows).set_index("Segment")
+        tot_proj = df_mix["Proj Fin Année"].sum()
+        df_mix["Mix Projeté %"] = (df_mix["Proj Fin Année"] / tot_proj) if tot_proj > 0 else 0.0
 
         # Energy Pénétration (dernière semaine disponible)
         last_sem = self.dn["semaine_iso"].max()
@@ -807,7 +963,8 @@ class KPIEngine:
         st_dt = self.stocks["date"].max()
         st_en = self.stocks[(self.stocks["date"] == st_dt) & (self.stocks["sku_id"].isin(["FOSA50C", "XXL33C", "XXL35P", "XXL30V"]))]
 
-        # Déconsignation multi-dates
+        # Déconsignation 4 slides COCOR
+        dc_slides = self._compute_decons_slides_data(dc_dates)
         dc_all = self.dc[self.dc["periode_type"] == "12_MOIS_GLISSANT"]
 
         return {
@@ -815,17 +972,18 @@ class KPIEngine:
             "countdown": {
                 "obj_annuel": obj_annuel, "cumul_real": cumul_real, "reste_annuel": reste_annuel,
                 "pct_annuel": cumul_real / obj_annuel if obj_annuel else 0,
-                "obj_mois": obj_mois, "real_mois": real_mois, "reste_mois": reste_mois,
-                "pct_mois": real_mois / obj_mois if obj_mois else 0,
+                "obj_mois": obj_dec, "real_mois": real_mois, "reste_mois": reste_mois,
+                "pct_mois": real_mois / obj_dec if obj_dec else 0,
                 "trav": trav, "total_j": total_j, "reste_j": reste_j,
-                "moy_mois": moy_mois, "cadence_mois_req": cadence_mois_req,
-                "atterrissage": atterrissage,
+                "moy_mois": moy_mois, "cadence_req": cadence_req, "cadence_mois_req": cadence_mois_req,
+                "pace_diff": pace_diff, "atterrissage": atterrissage, "proj_fin_annee": tot_proj,
             },
             "df_mix": df_mix,
             "dn_energy": dn_energy,
             "dn_all": self.dn,
             "st_en": st_en,
             "dc_all": dc_all,
+            "dc_slides": dc_slides,
         }
 
     # =========================================================================
@@ -1010,26 +1168,47 @@ def plot_ventes_journalieres(df_daily, filename="ventes_daily.png", dark_mode=Fa
 
 
 def plot_mix_bars(df_mix, filename="mix_bars.png", dark_mode=False):
-    fig, ax = plt.subplots(figsize=(8.2, 2.3))
+    fig, ax = plt.subplots(figsize=(9.2, 3.0))
     segs = df_mix.index.tolist()
-    colors = ["#2563EB", "#0EA5E9", "#10B981", "#F59E0B", "#8B5CF6", "#64748B"]
-    y_labels = ["Mix Objectif R2", "Mix Réalisé Cumul"]
+    colors = ["#2563EB", "#0EA5E9", "#F59E0B", "#10B981", "#8B5CF6", "#94A3B8"]
+
+    vals_proj = (df_mix["Mix Projeté %"].values * 100) if "Mix Projeté %" in df_mix.columns else (df_mix["Mix Réel %"].values * 100)
     vals_obj = df_mix["Mix Obj R2 %"].values * 100
     vals_real = df_mix["Mix Réel %"].values * 100
 
-    for row_idx, vals in enumerate([vals_obj, vals_real]):
+    tot_real_hl = df_mix["Réalisé Cumul"].sum()
+    tot_proj_hl = df_mix["Proj Fin Année"].sum() if "Proj Fin Année" in df_mix.columns else tot_real_hl
+
+    y_labels = [
+        "Mix Projeté Fin d'Année",
+        "Mix Objectif R2 26 (Cible)",
+        "Mix Réalisé à Date (Cumul)",
+    ]
+    right_labels = [
+        f"{int(round(tot_proj_hl)):,} HL".replace(",", " "),
+        f"{vals_obj.sum():.2f}%",
+        f"{int(round(tot_real_hl)):,} HL".replace(",", " "),
+    ]
+
+    for row_idx, vals in enumerate([vals_proj, vals_obj, vals_real]):
         left = 0.0
         for s_idx, v in enumerate(vals):
-            ax.barh(row_idx, v, left=left, height=0.55, color=colors[s_idx % len(colors)], edgecolor="white")
-            if v > 6:
-                ax.text(left + v / 2, row_idx, f"{v:.1f}%", va="center", ha="center", color="white", fontsize=9, fontweight="bold")
+            ax.barh(row_idx, v, left=left, height=0.52, color=colors[s_idx % len(colors)], edgecolor="white", linewidth=0.7)
+            if v >= 4.5:
+                ax.text(left + v / 2, row_idx, f"{v:.1f}%", va="center", ha="center", color="white", fontsize=8.5, fontweight="bold")
             left += v
-    ax.set_yticks([0, 1])
-    ax.set_yticklabels(y_labels, fontsize=9.5, fontweight="bold")
-    ax.set_xlim(0, 100)
-    ax.legend(segs, loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=len(segs), frameon=False, fontsize=8.5)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
+        txt_c = "#FFFFFF" if dark_mode else "#0F172A"
+        ax.text(101.2, row_idx, right_labels[row_idx], va="center", ha="left", fontsize=8.5, fontweight="bold", color=txt_c)
+
+    ax.set_yticks([0, 1, 2])
+    ax.set_yticklabels(y_labels, fontsize=9, fontweight="bold")
+    ax.set_xlim(0, 118)
+    ax.set_xticks([])
+    for s in ["top", "right", "bottom", "left"]:
+        ax.spines[s].set_visible(False)
+
+    patches = [mpatches.Patch(color=colors[i % len(colors)], label=segs[i]) for i in range(len(segs))]
+    ax.legend(handles=patches, loc="upper center", bbox_to_anchor=(0.45, -0.05), ncol=6, frameon=False, fontsize=8)
     _style_chart_axes(ax, dark_mode)
     return _save(fig, filename)
 
@@ -1579,64 +1758,202 @@ def fmt_int(v):
     return f"{int(round(v)):,}".replace(",", " ")
 
 
-def build_cocor(kpis, ref_date="2026-11-30", out_path=None):
+def _add_dc_styled_table(slide, left, top, width, height, df_dc, font_size=7.5):
+    headers = ["Agence", "Taux D/C", "Ecart D/C"]
+    rows = []
+    for _, r in df_dc.head(16).iterrows():
+        rows.append([
+            str(r["agence"]),
+            f"{float(r['taux_dc_pct']):.1f}%",
+            f"{int(round(r['ecart_dc_btls'])):+,}".replace(",", " "),
+        ])
+    if not rows:
+        rows = [["Aucune donnée", "-", "-"]]
+
+    tbl_shape = slide.shapes.add_table(len(rows) + 1, 3, Inches(left), Inches(top), Inches(width), Inches(height))
+    tbl = tbl_shape.table
+    col_w = [width * 0.50, width * 0.23, width * 0.27]
+    for ci, cw in enumerate(col_w):
+        tbl.columns[ci].width = Inches(cw)
+
+    for ci, h_txt in enumerate(headers):
+        cell = tbl.cell(0, ci)
+        cell.fill.solid()
+        cell.fill.fore_color.rgb = STAR_RED
+        cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+        p = cell.text_frame.paragraphs[0]
+        p.text = h_txt
+        p.font.name = "Calibri"
+        p.font.size = Pt(font_size + 0.5)
+        p.font.bold = True
+        p.font.color.rgb = WHITE
+        p.alignment = PP_ALIGN.LEFT if ci == 0 else PP_ALIGN.RIGHT
+
+    for ri, r_vals in enumerate(rows, start=1):
+        try:
+            tx_val = float(r_vals[1].replace("%", "").replace(",", "."))
+        except Exception:
+            tx_val = 100.0
+        is_ok = tx_val >= 98.0
+        for ci, val in enumerate(r_vals):
+            cell = tbl.cell(ri, ci)
+            cell.fill.solid()
+            if ci == 1:
+                cell.fill.fore_color.rgb = KPI_GREEN_SOFT if is_ok else KPI_RED_SOFT
+            else:
+                cell.fill.fore_color.rgb = WHITE if ri % 2 == 1 else LIGHT_BG
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            p = cell.text_frame.paragraphs[0]
+            p.text = val
+            p.font.name = "Calibri"
+            p.font.size = Pt(font_size)
+            p.font.bold = (ci == 1)
+            if ci == 1:
+                p.font.color.rgb = STAR_GREEN if is_ok else STAR_DARK_RED
+            elif ci == 2 and val.startswith("-"):
+                p.font.color.rgb = STAR_DARK_RED
+            else:
+                p.font.color.rgb = DARK_TEXT
+            p.alignment = PP_ALIGN.LEFT if ci == 0 else PP_ALIGN.RIGHT
+
+
+def build_cocor(kpis, ref_date="2026-12-05", out_path=None):
     prs = new_presentation()
     cd = kpis["countdown"]
 
-    # --- SLIDE 1 : Prévision S&OP 2026 & ROLL OFF (12 mois) ---
+    # --- SLIDE 1 : Situation Vente (Compte à Rebours Volume — design CODIR STAR) ---
     s1 = prs.slides.add_slide(prs.slide_layouts[6])
-    add_star_header(s1, "Prévision S&OP 2026 & ROLL OFF (12 mois)",
-                    f"Realisé YTD au {ref_date} et Demand Plan glissant 2026–2027")
-    sop27 = kpis["sop_27"]
-    ytd = kpis["real_ytd"]
-    headers_s1 = ["Segment", "REALISE YTD"] + [f"M{m}" for m in range(1, 13)] + ["Total 12M"]
-    rows_s1 = []
-    for seg in SEGMENTS:
-        r_ytd = ytd.get(seg, 0)
-        vals_m = [sop27.loc[seg, m] if (seg in sop27.index and m in sop27.columns) else 0 for m in range(1, 13)]
-        rows_s1.append([seg, fmt_int(r_ytd)] + [fmt_int(v) for v in vals_m] + [fmt_int(sum(vals_m))])
-    tot_ytd = ytd.sum()
-    tot_m = [sop27[m].sum() if m in sop27.columns else 0 for m in range(1, 13)]
-    rows_s1.append(["TOTAL Demand Plan", fmt_int(tot_ytd)] + [fmt_int(v) for v in tot_m] + [fmt_int(sum(tot_m))])
-    add_styled_table(s1, 0.3, 1.2, 12.7, 3.8, headers_s1, rows_s1,
-                     col_widths=[1.35, 1.0] + [0.78] * 12 + [0.99], font_size=8.0, header_bg=STAR_RED)
-    add_kpi_card(s1, 0.35, 5.3, 4.0, 1.4, "PRÉVISION D'ATTERRISSAGE", f"{fmt_int(cd['atterrissage'])} hl", "Trajectoire annuelle")
-    add_kpi_card(s1, 4.65, 5.3, 4.0, 1.4, "PRÉVISION 6 MOIS GLISSANTS", f"{fmt_int(sum(tot_m[:6]))} hl", "S&OP M+1 à M+6")
-    add_kpi_card(s1, 8.95, 5.3, 4.0, 1.4, "PRÉVISION 12 MOIS GLISSANTS", f"{fmt_int(sum(tot_m))} hl", "S&OP M+1 à M+12")
+    add_star_header(
+        s1,
+        f"Situation Vente : Compte à Rebours Volume — Objectif {fmt_int(cd['obj_annuel'])} HL",
+        f"Cumul réalisé au {ref_date} | Cap Décembre : {fmt_int(cd['obj_mois'])} HL | Base {cd['total_j']} jours prévus",
+    )
+    add_kpi_card(
+        s1, 0.4, 1.35, 2.95, 2.35,
+        "COMPTE À REBOURS",
+        f"{cd['reste_j']} j. à travailler",
+        f"{cd['trav']} / {cd['total_j']} j travaillés en Décembre",
+        border_color=STAR_BLUE,
+    )
+    add_kpi_card(
+        s1, 3.55, 1.35, 3.05, 2.35,
+        f"CUMUL RÉALISÉ À DATE ({cd['pct_annuel']*100:.2f}%)",
+        f"{fmt_int(cd['cumul_real'])} HL",
+        f"Reste à faire (Annuel) : {fmt_int(cd['reste_annuel'])} HL",
+        border_color=STAR_GREEN,
+    )
+    ecart_cad = cd.get("pace_diff", cd["moy_mois"] - cd.get("cadence_req", cd["cadence_mois_req"]))
+    add_kpi_card(
+        s1, 6.80, 1.35, 3.05, 2.35,
+        f"CADENCE REQUISE (vs {cd['obj_annuel']/1e6:.1f} MHL)",
+        f"{fmt_int(cd.get('cadence_req', cd['cadence_mois_req']))} HL/j",
+        f"Moyenne Déc. ({cd['trav']} j.) : {fmt_int(cd['moy_mois'])} HL/j ({ecart_cad:+,.0f} HL/j)".replace(",", " "),
+        border_color=STAR_RED,
+    )
+    add_kpi_card(
+        s1, 10.05, 1.35, 2.90, 2.35,
+        f"CAP DÉCEMBRE ({cd['pct_mois']*100:.2f}%)",
+        f"{fmt_int(cd['real_mois'])} HL",
+        f"Cible : {fmt_int(cd['obj_mois'])} HL | Req : {fmt_int(cd['cadence_mois_req'])} HL/j",
+        border_color=STAR_BLUE,
+    )
 
-    # --- SLIDE 2 : Situation Vente (Compte à Rebours Volume) ---
+    add_kpi_card(
+        s1, 0.4, 4.10, 6.15, 2.55,
+        "ATTERRISSAGE PROJETÉ (CAP DÉCEMBRE)",
+        f"{fmt_int(cd['atterrissage'])} HL",
+        f"Écart vs Objectif R2 ({fmt_int(cd['obj_annuel'])} HL) : {cd['atterrissage'] - cd['obj_annuel']:+,.0f} HL".replace(",", " "),
+        bg_color=KPI_GREEN_SOFT if cd["atterrissage"] >= cd["obj_annuel"] else KPI_RED_SOFT,
+        border_color=STAR_GREEN if cd["atterrissage"] >= cd["obj_annuel"] else STAR_RED,
+    )
+    add_kpi_card(
+        s1, 6.80, 4.10, 6.15, 2.55,
+        "ATTERRISSAGE PV SEM (PROJETÉ FIN D'ANNÉE)",
+        f"{fmt_int(cd.get('proj_fin_annee', cd['atterrissage']))} HL",
+        f"Reste Décembre : {fmt_int(cd['reste_mois'])} HL sur {cd['reste_j']} j. à travailler",
+        bg_color=LIGHT_BG,
+        border_color=STAR_BLUE,
+    )
+
+    # --- SLIDE 2 : Situation MIX / Segment (3 barres + tableau + commentaire) ---
     s2 = prs.slides.add_slide(prs.slide_layouts[6])
-    add_star_header(s2, "Situation Vente : Compte à Rebours Volume",
-                    f"Objectif Annuel : {fmt_int(cd['obj_annuel'])} HL | Situation au {ref_date}")
-    add_kpi_card(s2, 0.4, 1.4, 2.9, 2.3, "COMPTE À REBOURS", f"{cd['reste_j']} j. à travailler",
-                 f"{cd['trav']} / {cd['total_j']} j travaillés", border_color=STAR_BLUE)
-    add_kpi_card(s2, 3.55, 1.4, 3.0, 2.3, f"CUMUL RÉALISÉ ({cd['pct_annuel']*100:.1f}%)",
-                 f"{fmt_int(cd['cumul_real'])} HL", f"Reste annuel : {fmt_int(cd['reste_annuel'])} HL", border_color=STAR_GREEN)
-    add_kpi_card(s2, 6.80, 1.4, 3.0, 2.3, "CADENCE REQUISE MOIS", f"{fmt_int(cd['cadence_mois_req'])} HL/j",
-                 f"Moyenne actuelle : {fmt_int(cd['moy_mois'])} HL/j", border_color=STAR_RED)
-    add_kpi_card(s2, 10.05, 1.4, 2.9, 2.3, f"CAP MOIS ({cd['pct_mois']*100:.1f}%)",
-                 f"{fmt_int(cd['real_mois'])} HL", f"Cible mois : {fmt_int(cd['obj_mois'])} HL")
-
-    add_kpi_card(s2, 0.4, 4.1, 12.55, 2.4, "SYNTHÈSE ATTERRISSAGE ANNUEL",
-                 f"Atterrissage projeté : {fmt_int(cd['atterrissage'])} HL",
-                 f"Règles d'ouverture : Samedis inclus · Dimanches & Jours fériés exclus · Écart vs objectif : {fmt_int(cd['atterrissage'] - cd['obj_annuel'])} HL")
-
-    # --- SLIDE 3 : Situation MIX / Segment ---
-    s3 = prs.slides.add_slide(prs.slide_layouts[6])
-    add_star_header(s3, "Situation MIX / Segment : Pilotage du Mix Objectif R2",
-                    "Comparaison Mix Réalisé à Date vs Mix Objectif R2")
+    add_star_header(
+        s2,
+        "Situation MIX / Segment : Réel à Date vs Mix Objectif R2 26",
+        "Mix Réalisé à Date (Cumul), Mix Objectif R2 26 (Cible) et Mix Projeté Fin d'Année",
+    )
     df_mix = kpis["df_mix"]
-    mix_img = plot_mix_bars(df_mix)
-    s3.shapes.add_picture(mix_img, Inches(0.4), Inches(1.15), width=Inches(8.4))
+    mix_img = plot_mix_bars(df_mix, filename="cocor_mix_bars.png")
+    s2.shapes.add_picture(mix_img, Inches(0.35), Inches(1.12), width=Inches(8.55))
+
+    # Encart commentaire dynamique à droite du graphique
+    cad_r2_tot = df_mix["Cadence (HL/j)"].sum()
+    add_kpi_card(
+        s2, 9.05, 1.18, 3.90, 2.45,
+        "LECTURE EXÉCUTIVE MIX & CADENCE",
+        f"{fmt_int(cd.get('proj_fin_annee', cd['atterrissage']))} HL proj.",
+        f"Priorité sur les {cd['reste_j']} derniers jours ouvrés : tenir {fmt_int(cad_r2_tot)} HL/j (R2) et {fmt_int(cd['cadence_mois_req'])} HL/j (Cap Déc.) sur Bières & BG.",
+        bg_color=LIGHT_BG,
+        border_color=STAR_RED,
+    )
 
     mix_rows = []
     for seg, r in df_mix.iterrows():
-        mix_rows.append([seg, fmt_int(r["Réalisé Cumul"]), f"{r['Mix Réel %']*100:.1f}%",
-                         f"{r['Mix Obj R2 %']*100:.1f}%", f"{r['Écart Mix (pts)']:+.2f} pts",
-                         fmt_int(r["Obj Annuel R2"]), fmt_int(r["Reste Annuel"]), fmt_int(r["Cadence (HL/j)"])])
-    add_styled_table(s3, 0.4, 3.55, 12.5, 3.3,
-                     ["Segment", "Réalisé Cumul", "Mix Réel", "Mix Obj R2", "Écart Mix", "Obj Annuel", "Reste Annuel", "Cadence HL/j"],
-                     mix_rows, col_widths=[1.6, 1.6, 1.2, 1.2, 1.3, 1.6, 1.6, 2.4], font_size=9.0, pct_cols={4})
+        mix_rows.append([
+            seg,
+            fmt_int(r["Réalisé Cumul"]),
+            f"{r['Mix Réel %']*100:.2f}%",
+            f"{r['Mix Obj R2 %']*100:.2f}%",
+            f"{r['Écart Mix (pts)']:+.2f}",
+            fmt_int(r["Obj Annuel R2"]),
+            fmt_int(r["Reste Annuel"]),
+            fmt_int(r["Réalisé Déc"]) if "Réalisé Déc" in r else "-",
+            fmt_int(r["Cible Déc R2"]) if "Cible Déc R2" in r else "-",
+            fmt_int(r["Reste Déc"]) if "Reste Déc" in r else "-",
+            f"{r['Cadence (HL/j)']:,.1f}".replace(",", " "),
+        ])
+    mix_rows.append([
+        "Total",
+        fmt_int(df_mix["Réalisé Cumul"].sum()),
+        "100.00%",
+        f"{df_mix['Mix Obj R2 %'].sum()*100:.2f}%",
+        "—",
+        fmt_int(df_mix["Obj Annuel R2"].sum()),
+        fmt_int(df_mix["Reste Annuel"].sum()),
+        fmt_int(df_mix["Réalisé Déc"].sum()) if "Réalisé Déc" in df_mix.columns else "-",
+        fmt_int(df_mix["Cible Déc R2"].sum()) if "Cible Déc R2" in df_mix.columns else "-",
+        fmt_int(df_mix["Reste Déc"].sum()) if "Reste Déc" in df_mix.columns else "-",
+        f"{cad_r2_tot:,.1f}".replace(",", " "),
+    ])
+    add_styled_table(
+        s2, 0.35, 3.82, 12.60, 3.05,
+        ["Segment", "Réal Cumul", "Mix Réel", "Mix R2", "Écart pts", "Obj Ann. R2", "Reste Ann.", "Réal Déc.", "Cible Déc.", "Reste Déc.", "Cad. HL/j"],
+        mix_rows,
+        col_widths=[1.25, 1.15, 0.95, 0.95, 0.90, 1.20, 1.15, 1.10, 1.15, 1.15, 1.65],
+        font_size=8.0,
+        pct_cols={4},
+    )
+
+    # --- SLIDE 3 : Prévision S&OP 2026 & ROLL OFF (12 mois) ---
+    s3 = prs.slides.add_slide(prs.slide_layouts[6])
+    add_star_header(s3, "Prévision S&OP 2026 & ROLL OFF (12 mois)",
+                    f"Réalisé YTD au {ref_date} et Demand Plan glissant 2026–2027")
+    sop27 = kpis["sop_27"]
+    ytd = kpis["real_ytd"]
+    headers_s3 = ["Segment", "REALISE YTD"] + [f"M{m}" for m in range(1, 13)] + ["Total 12M"]
+    rows_s3 = []
+    for seg in SEGMENTS:
+        r_ytd = ytd.get(seg, 0)
+        vals_m = [sop27.loc[seg, m] if (seg in sop27.index and m in sop27.columns) else 0 for m in range(1, 13)]
+        rows_s3.append([seg, fmt_int(r_ytd)] + [fmt_int(v) for v in vals_m] + [fmt_int(sum(vals_m))])
+    tot_ytd = ytd.sum()
+    tot_m = [sop27[m].sum() if m in sop27.columns else 0 for m in range(1, 13)]
+    rows_s3.append(["TOTAL Demand Plan", fmt_int(tot_ytd)] + [fmt_int(v) for v in tot_m] + [fmt_int(sum(tot_m))])
+    add_styled_table(s3, 0.3, 1.2, 12.7, 3.8, headers_s3, rows_s3,
+                     col_widths=[1.35, 1.0] + [0.78] * 12 + [0.99], font_size=8.0, header_bg=STAR_RED)
+    add_kpi_card(s3, 0.35, 5.3, 4.0, 1.4, "PRÉVISION D'ATTERRISSAGE", f"{fmt_int(cd['atterrissage'])} hl", "Trajectoire annuelle")
+    add_kpi_card(s3, 4.65, 5.3, 4.0, 1.4, "PRÉVISION 6 MOIS GLISSANTS", f"{fmt_int(sum(tot_m[:6]))} hl", "S&OP M+1 à M+6")
+    add_kpi_card(s3, 8.95, 5.3, 4.0, 1.4, "PRÉVISION 12 MOIS GLISSANTS", f"{fmt_int(sum(tot_m))} hl", "S&OP M+1 à M+12")
 
     # --- SLIDE 4 : ENERGY : Taux de pénétration (Direct & Indirect) ---
     s4 = prs.slides.add_slide(prs.slide_layouts[6])
@@ -1707,29 +2024,59 @@ def build_cocor(kpis, ref_date="2026-11-30", out_path=None):
                      ["Produit", "Agence", "Statut", "En cours", "Couv (j)", "Prév. Arrivée", "Stock AG", "Stock APY", "Stock DIE"],
                      st_rows, col_widths=[1.3, 1.5, 1.2, 1.3, 1.2, 1.4, 1.5, 1.6, 1.6], font_size=9.0)
 
-    # --- SLIDES 14 à 17 : Déconsignation 12 mois glissants & Focus Emballages ---
-    dc_all = kpis["dc_all"]
-    emballages = [
-        ("Global", "Déconsignation 12 mois glissants : Tendance globale"),
-        ("Brune 50", "Déconsignation : Brunes 50 — Action 1=1 en national"),
-        ("Verte 33", "Déconsignation : Verte 33 — Action 1=1 sur AG01 et AG11"),
-        ("65 Verte", "Déconsignation : 65 Verte — Action 1=1 sur TMV"),
-    ]
-    for emb, title in emballages:
-        sl = prs.slides.add_slide(prs.slide_layouts[6])
-        sub = dc_all[dc_all["type_emballage"] == emb]
-        last_dt = sub["date_situation"].max()
-        sub_last = sub[sub["date_situation"] == last_dt].sort_values("taux_dc_pct")
-        tx_moy = sub_last["taux_dc_pct"].mean()
-        ec_tot = sub_last["ecart_dc_btls"].sum()
-        add_star_header(sl, title, f"Taux D/C 12M glissants : {tx_moy:.1f}% | Écart : {fmt_int(ec_tot)} btls (Situation au {last_dt})")
+    # --- SLIDES 14 à 17 : 4 dernières slides Déconsignation (Design CODIR STAR) ---
+    dc_slides = kpis["dc_slides"]
+    dc_dates = dc_slides["dc_dates"]
+    d3 = dc_dates[-1]
 
-        dc_rows = [[r["code_agence"], f"{r['taux_dc_pct']:.1f}%", fmt_int(r["ecart_dc_btls"]),
-                    fmt_int(r["ecart_dc_cols"]), str(int(r["nb_ds_impactants"])), r["action_1_egal_1"]]
-                   for _, r in sub_last.head(14).iterrows()]
-        add_styled_table(sl, 0.4, 1.3, 12.5, 5.4,
-                         ["Code Agence", "Taux D/C", "Écart (btls)", "Écart (cols)", "DS Impactants", "Plan d'action"],
-                         dc_rows, col_widths=[1.6, 1.3, 1.6, 1.6, 1.6, 4.8], font_size=9.0)
+    # Slide 14 : Global (MOIS | CUMUL ANNEE | 12 MOIS GLISSANT à date_sit_3)
+    sl14 = prs.slides.add_slide(prs.slide_layouts[6])
+    g_12m_tx, _, _ = dc_slides["global"]["12_MOIS_GLISSANT"]
+    add_star_header(
+        sl14,
+        f"Déconsignation 12 mois glissant : Tendance à {g_12m_tx:.0f}% sur la semaine",
+        f"Situation arrêtée au {d3} — MOIS vs CUMUL ANNÉE vs 12 MOIS GLISSANT",
+    )
+    for col_i, (per_k, per_lbl) in enumerate([("MOIS", "MOIS"), ("CUMUL_ANNEE", "CUMUL ANNÉE"), ("12_MOIS_GLISSANT", "12 MOIS GLISSANT")]):
+        tx, ec, df_tbl = dc_slides["global"][per_k]
+        x_left = 0.35 + col_i * 4.25
+        add_kpi_card(
+            sl14, x_left, 1.20, 4.05, 1.05,
+            f"TAUX DÉC° BOUTEILLE {per_lbl}",
+            f"{tx:.1f}%",
+            f"Écart D/C : {ec:+,} btls".replace(",", " "),
+            bg_color=KPI_GREEN_SOFT if tx >= 98 else KPI_RED_SOFT,
+            border_color=STAR_GREEN if tx >= 98 else STAR_RED,
+        )
+        _add_dc_styled_table(sl14, x_left, 2.35, 4.05, 4.45, df_tbl, font_size=7.5)
+
+    # Slides 15 à 17 : Brunes 50, Verte 33, 65 Verte sur les 3 dates configurées
+    emb_specs = [
+        ("Brune 50", "Déconsignation : Brunes 50", "Action 1=1 en national"),
+        ("Verte 33", "Déconsignation : Verte 33", "Action 1=1 sur AG01 et AG11"),
+        ("65 Verte", "Déconsignation : 65 Verte", "Action 1=1 sur TMV"),
+    ]
+    for emb_key, emb_title, emb_action in emb_specs:
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+        info = dc_slides["emballages"][emb_key]
+        mois_ec = info["mois_ecart"]
+        add_star_header(
+            sl,
+            f"{emb_title} : {mois_ec:+,} btls en écart sur ce mois".replace(",", " "),
+            f"{emb_action} | Comparatif 12 mois glissants aux {dc_dates[0]}, {dc_dates[1]} et {dc_dates[2]}",
+        )
+        for col_i, dt_s in enumerate(dc_dates):
+            tx, ec, df_tbl = info["dates"][dt_s]
+            x_left = 0.35 + col_i * 4.25
+            add_kpi_card(
+                sl, x_left, 1.20, 4.05, 1.05,
+                f"SITUATION AU {dt_s} (12M GLISSANT)",
+                f"{tx:.1f}%",
+                f"Écart D/C : {ec:+,} btls".replace(",", " "),
+                bg_color=KPI_GREEN_SOFT if tx >= 98 else KPI_RED_SOFT,
+                border_color=STAR_GREEN if tx >= 98 else STAR_RED,
+            )
+            _add_dc_styled_table(sl, x_left, 2.35, 4.05, 4.45, df_tbl, font_size=7.5)
 
     if not out_path:
         out_path = os.path.join(OUTPUT_DIR, f"COCOR_DCM_{ref_date}.pptx")
@@ -2033,11 +2380,21 @@ def ensure_data():
 
 
 @st.cache_data(show_spinner=False)
-def load_all_kpis(ref_date_str):
+def load_all_kpis(ref_date_str, cocor_key=None):
+    cocor_params = None
+    if cocor_key is not None:
+        obj_ann, obj_dec, tot_j, mix_items, dc_dates = cocor_key
+        cocor_params = {
+            "obj_annuel": obj_ann,
+            "obj_dec": obj_dec,
+            "total_j_dec": tot_j,
+            "mix_obj_dict": dict(mix_items),
+            "dc_dates": list(dc_dates),
+        }
     engine = KPIEngine(ref_date=ref_date_str)
     return {
         "codir": engine.get_codir_kpis(),
-        "cocor": engine.get_cocor_kpis(),
+        "cocor": engine.get_cocor_kpis(cocor_params=cocor_params),
         "mensuel": engine.get_mensuel_kpis(),
     }
 
@@ -2048,8 +2405,8 @@ def _read_png_bytes(path):
 
 
 @st.cache_data(show_spinner=False)
-def load_cached_dashboard_charts(ref_date_str):
-    kpis = load_all_kpis(ref_date_str)
+def load_cached_dashboard_charts(ref_date_str, cocor_key=None):
+    kpis = load_all_kpis(ref_date_str, cocor_key=cocor_key)
     m = kpis["mensuel"]
     return {
         "st_mix": _read_png_bytes(plot_mix_bars(kpis["cocor"]["df_mix"], filename="st_mix.png", dark_mode=True)),
@@ -2062,8 +2419,8 @@ def load_cached_dashboard_charts(ref_date_str):
 
 
 @st.cache_data(show_spinner=False)
-def load_cached_dn_charts(ref_date_str, sel_sku, sel_typo):
-    kpis = load_all_kpis(ref_date_str)
+def load_cached_dn_charts(ref_date_str, sel_sku, sel_typo, cocor_key=None):
+    kpis = load_all_kpis(ref_date_str, cocor_key=cocor_key)
     dn_all = kpis["cocor"]["dn_all"]
     sub_dn = dn_all[(dn_all["sku_id"] == sel_sku) & (dn_all["typologie_pdv"] == sel_typo)].sort_values("semaine_iso")
     p_dn = plot_dn_combo(sub_dn, f"Volume & DN (%) — {sel_sku} ({sel_typo})", "st_dn.png", dark_mode=True)
@@ -2154,6 +2511,98 @@ def _extract_hl_per_col(article_name: str) -> float:
     if m_l:
         return float(m_l.group(1)) / 100.0
     return 0.005
+
+
+def _try_parse_real_a_date_export(df_raw: pd.DataFrame):
+    """Détecte et normalise l'export Power BI Réal à date (Date, Segments, Vente hl direct)."""
+    cols_lower = [str(c).strip().lower() for c in df_raw.columns]
+    if {"date", "segments", "vente hl direct"}.issubset(set(cols_lower)):
+        df = df_raw.copy()
+    else:
+        header_idx = None
+        for idx in range(min(5, len(df_raw))):
+            row_vals = [str(v).strip().lower() for v in df_raw.iloc[idx].tolist()]
+            if {"date", "segments", "vente hl direct"}.issubset(set(row_vals)):
+                header_idx = idx
+                break
+        if header_idx is None:
+            return None
+        df = df_raw.iloc[header_idx + 1:].copy()
+        df.columns = [str(v).strip() for v in df_raw.iloc[header_idx].tolist()]
+
+    df = df.loc[:, ~pd.Index([str(c).strip() for c in df.columns]).duplicated(keep="first")].copy()
+    col_lookup = {str(c).strip().lower(): c for c in df.columns}
+    if "agences" in col_lookup or "articles" in col_lookup:
+        return None
+    if not {"date", "segments", "vente hl direct"}.issubset(col_lookup.keys()):
+        return None
+
+    c_date, c_seg, c_hl = col_lookup["date"], col_lookup["segments"], col_lookup["vente hl direct"]
+    mask = (
+        df[c_date].notna()
+        & (df[c_date].astype(str).str.strip() != "Total")
+        & (~df[c_date].astype(str).str.strip().str.startswith("Filtres"))
+        & df[c_seg].notna() & (df[c_seg].astype(str).str.strip() != "Total")
+    )
+    leaf = df.loc[mask].copy()
+    if leaf.empty:
+        return None
+    leaf["date"] = pd.to_datetime(leaf[c_date], errors="coerce").dt.strftime("%Y-%m-%d")
+    leaf = leaf[leaf["date"].notna()].copy()
+    return pd.DataFrame({
+        "date": leaf["date"].values,
+        "segment": leaf[c_seg].astype(str).str.strip().values,
+        "volume_hl": pd.to_numeric(leaf[c_hl], errors="coerce").fillna(0.0).values,
+    })
+
+
+def _try_parse_decons_export(df_raw: pd.DataFrame):
+    """Détecte et normalise l'export Power BI Déconsignation (Date, Emballage, agence, cons° btl, décons° btl)."""
+    cols_lower = [str(c).strip().lower() for c in df_raw.columns]
+    if {"date", "emballage", "agence"}.issubset(set(cols_lower)):
+        df = df_raw.copy()
+    else:
+        header_idx = None
+        for idx in range(min(5, len(df_raw))):
+            row_vals = [str(v).strip().lower() for v in df_raw.iloc[idx].tolist()]
+            if {"date", "emballage", "agence"}.issubset(set(row_vals)):
+                header_idx = idx
+                break
+        if header_idx is None:
+            return None
+        df = df_raw.iloc[header_idx + 1:].copy()
+        df.columns = [str(v).strip() for v in df_raw.iloc[header_idx].tolist()]
+
+    df = df.loc[:, ~pd.Index([str(c).strip() for c in df.columns]).duplicated(keep="first")].copy()
+    col_lookup = {str(c).strip().lower(): c for c in df.columns}
+    if not {"date", "emballage", "agence", "cons° btl", "décons° btl"}.issubset(col_lookup.keys()):
+        return None
+
+    c_date = col_lookup["date"]
+    c_emb = col_lookup["emballage"]
+    c_ag = col_lookup["agence"]
+    c_cons = col_lookup["cons° btl"]
+    c_dec = col_lookup["décons° btl"]
+
+    mask = (
+        df[c_date].notna()
+        & (df[c_date].astype(str).str.strip() != "Total")
+        & (~df[c_date].astype(str).str.strip().str.startswith("Filtres"))
+        & df[c_emb].notna() & (df[c_emb].astype(str).str.strip() != "Total")
+        & df[c_ag].notna() & (df[c_ag].astype(str).str.strip() != "Total")
+    )
+    leaf = df.loc[mask].copy()
+    if leaf.empty:
+        return None
+    leaf["date"] = pd.to_datetime(leaf[c_date], errors="coerce").dt.strftime("%Y-%m-%d")
+    leaf = leaf[leaf["date"].notna()].copy()
+    return pd.DataFrame({
+        "date": leaf["date"].values,
+        "emballage": leaf[c_emb].astype(str).str.strip().values,
+        "agence": leaf[c_ag].astype(str).str.strip().values,
+        "cons_btl": pd.to_numeric(leaf[c_cons], errors="coerce").fillna(0.0).values,
+        "decons_btl": pd.to_numeric(leaf[c_dec], errors="coerce").fillna(0.0).values,
+    })
 
 
 def _try_parse_powerbi_export(df_raw: pd.DataFrame):
@@ -2361,9 +2810,19 @@ def ingest_uploaded_files(uploaded_files):
                 df_new.to_sql(target, conn, if_exists="replace", index=False)
                 updated.append(f"{target} ({len(df_new):,} lignes)")
             else:
-                parsed = _try_parse_powerbi_export(df_new)
-                if parsed is not None:
-                    updated.append(_merge_powerbi_into_db(parsed, conn))
+                parsed_rad = _try_parse_real_a_date_export(df_new)
+                parsed_dc = _try_parse_decons_export(df_new)
+                parsed_pbi = _try_parse_powerbi_export(df_new)
+                if parsed_rad is not None:
+                    parsed_rad.to_csv(os.path.join(DATA_DIR, "fact_real_a_date.csv"), index=False, encoding="utf-8-sig")
+                    parsed_rad.to_sql("fact_real_a_date", conn, if_exists="replace", index=False)
+                    updated.append(f"fact_real_a_date ({len(parsed_rad):,} lignes)")
+                elif parsed_dc is not None:
+                    parsed_dc.to_csv(os.path.join(DATA_DIR, "fact_deconsignation_daily.csv"), index=False, encoding="utf-8-sig")
+                    parsed_dc.to_sql("fact_deconsignation_daily", conn, if_exists="replace", index=False)
+                    updated.append(f"fact_deconsignation_daily ({len(parsed_dc):,} lignes)")
+                elif parsed_pbi is not None:
+                    updated.append(_merge_powerbi_into_db(parsed_pbi, conn))
         else:
             xls = pd.ExcelFile(uf)
             for sname in xls.sheet_names:
@@ -2381,9 +2840,19 @@ def ingest_uploaded_files(uploaded_files):
                     updated.append(f"{target} ({len(df_new):,} lignes)")
                 else:
                     df_raw = pd.read_excel(xls, sheet_name=sname)
-                    parsed = _try_parse_powerbi_export(df_raw)
-                    if parsed is not None:
-                        updated.append(_merge_powerbi_into_db(parsed, conn))
+                    parsed_rad = _try_parse_real_a_date_export(df_raw)
+                    parsed_dc = _try_parse_decons_export(df_raw)
+                    parsed_pbi = _try_parse_powerbi_export(df_raw)
+                    if parsed_rad is not None:
+                        parsed_rad.to_csv(os.path.join(DATA_DIR, "fact_real_a_date.csv"), index=False, encoding="utf-8-sig")
+                        parsed_rad.to_sql("fact_real_a_date", conn, if_exists="replace", index=False)
+                        updated.append(f"fact_real_a_date ({len(parsed_rad):,} lignes)")
+                    elif parsed_dc is not None:
+                        parsed_dc.to_csv(os.path.join(DATA_DIR, "fact_deconsignation_daily.csv"), index=False, encoding="utf-8-sig")
+                        parsed_dc.to_sql("fact_deconsignation_daily", conn, if_exists="replace", index=False)
+                        updated.append(f"fact_deconsignation_daily ({len(parsed_dc):,} lignes)")
+                    elif parsed_pbi is not None:
+                        updated.append(_merge_powerbi_into_db(parsed_pbi, conn))
     conn.close()
     return updated
 
@@ -2912,8 +3381,43 @@ def main():
         ref_str = ref_date.strftime("%Y-%m-%d")
 
         st.divider()
+        st.subheader("Paramètres COCOR")
+        cocor_obj_ann = st.number_input("Objectif Annuel (HL)", min_value=0, step=10000, value=int(st.session_state.get("cocor_obj_ann", DEFAULT_COCOR_OBJ_ANNUEL)), key="cocor_obj_ann")
+        cocor_obj_dec = st.number_input("Objectif Commercial Déc. (HL)", min_value=0, step=5000, value=int(st.session_state.get("cocor_obj_dec", DEFAULT_COCOR_OBJ_DEC)), key="cocor_obj_dec")
+        cocor_tot_j = st.number_input("Jours travaillés Déc.", min_value=1, max_value=31, step=1, value=int(st.session_state.get("cocor_tot_j", DEFAULT_COCOR_JOURS_DEC)), key="cocor_tot_j")
+
+        with st.expander("Mix Obj. R2 26 (%)", expanded=False):
+            mix_inputs = {}
+            for seg in SEGMENTS:
+                if seg == "7-VIN":
+                    mix_inputs[seg] = 0.0
+                    st.caption("7-VIN : ARRÊTÉ (0.00%)")
+                else:
+                    mix_inputs[seg] = st.number_input(
+                        f"{seg} (%)",
+                        min_value=0.0,
+                        max_value=100.0,
+                        step=0.01,
+                        value=float(st.session_state.get(f"mix_{seg}", DEFAULT_MIX_OBJ_R2[seg])),
+                        key=f"mix_{seg}",
+                    )
+
+        with st.expander("Dates Déconsignation (3 situations)", expanded=False):
+            dc_d1 = st.date_input("Situation 1", value=pd.to_datetime("2026-11-24"), key="dc_d1").strftime("%Y-%m-%d")
+            dc_d2 = st.date_input("Situation 2", value=pd.to_datetime("2026-11-30"), key="dc_d2").strftime("%Y-%m-%d")
+            dc_d3 = st.date_input("Situation 3", value=pd.to_datetime("2026-12-09"), key="dc_d3").strftime("%Y-%m-%d")
+
+        cocor_key = (
+            float(cocor_obj_ann),
+            float(cocor_obj_dec),
+            int(cocor_tot_j),
+            tuple((s, float(mix_inputs[s])) for s in SEGMENTS),
+            (dc_d1, dc_d2, dc_d3),
+        )
+
+        st.divider()
         st.subheader("Export PowerPoint (.pptx)")
-        kpis = load_all_kpis(ref_str)
+        kpis = load_all_kpis(ref_str, cocor_key=cocor_key)
 
         if st.button("Générer CODIR (7 slides)", width="stretch"):
             path = build_codir(kpis["codir"], ref_date=ref_str)
@@ -2945,7 +3449,7 @@ def main():
 
     # --- EN-TÊTE ---
     render_star_hero(ref_str)
-    dash_charts = load_cached_dashboard_charts(ref_str)
+    dash_charts = load_cached_dashboard_charts(ref_str, cocor_key=cocor_key)
 
     tab_codir, tab_cocor, tab_mensuel, tab_data = st.tabs([
         "📊 CODIR / Revue Hebdo",
@@ -3026,9 +3530,17 @@ def main():
         k3.metric("Atterrissage Projeté", f"{cd['atterrissage']:,.0f} hl".replace(",", " "), f"Obj: {cd['obj_annuel']:,.0f} hl".replace(",", " "))
         k4.metric("Cap Mois en cours", f"{cd['real_mois']:,.0f} hl".replace(",", " "), f"{cd['pct_mois']:.1%} du cap")
 
-        st.subheader("Situation MIX / Segment")
+        st.subheader("Situation MIX / Segment — Réel à Date vs Mix Obj R2 26 vs Projeté Fin d'Année")
         st.image(dash_charts["st_mix"], width="stretch")
-        st.dataframe(kpis["cocor"]["df_mix"], width="stretch")
+        df_mix_disp = kpis["cocor"]["df_mix"].drop(columns=[c for c in ["stopped"] if c in kpis["cocor"]["df_mix"].columns])
+        st.dataframe(df_mix_disp, width="stretch")
+
+        st.subheader(f"Déconsignation — 3 Situations ({dc_d1} · {dc_d2} · {dc_d3})")
+        dc_sl = kpis["cocor"]["dc_slides"]
+        dc_c1, dc_c2, dc_c3 = st.columns(3)
+        for col_w, (per_k, per_lbl) in zip([dc_c1, dc_c2, dc_c3], [("MOIS", "Mois"), ("CUMUL_ANNEE", "Cumul Année"), ("12_MOIS_GLISSANT", "12 Mois Glissants")]):
+            tx, ec, _ = dc_sl["global"][per_k]
+            col_w.metric(f"Global {per_lbl} ({dc_d3})", f"{tx:.1f}%", f"{ec:+,} btls".replace(",", " "))
 
         st.subheader("Évolution DN & QA/NA en Cols")
         dn_all = kpis["cocor"]["dn_all"]
