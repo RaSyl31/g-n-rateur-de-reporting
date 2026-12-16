@@ -882,19 +882,27 @@ class KPIEngine:
         sop_27 = self.obj[self.obj["annee"] == 2027].groupby(["num_mois", "segment"])["demand_plan_sop_hl"].sum().unstack(0)
 
         # Source Réalisé à Date (priorité à fact_real_a_date si uploadé)
+        cocor_ref_str = self.ref_str
         if hasattr(self, "real_a_date") and not self.real_a_date.empty:
-            rad = self.real_a_date[self.real_a_date["date"] <= self.ref_str].copy()
+            max_rad_dt = str(self.real_a_date["date"].max())
+            if max_rad_dt > cocor_ref_str:
+                cocor_ref_str = max_rad_dt
+            rad = self.real_a_date[self.real_a_date["date"] <= cocor_ref_str].copy()
             rad["dt"] = pd.to_datetime(rad["date"])
-            real_ytd = rad[rad["dt"].dt.year == self.yr].groupby("segment")["volume_hl"].sum()
-            dec_real_seg = rad[(rad["dt"].dt.year == self.yr) & (rad["dt"].dt.month == self.mo)].groupby("segment")["volume_hl"].sum()
+            cocor_dt = pd.to_datetime(cocor_ref_str)
+            real_ytd = rad[rad["dt"].dt.year == cocor_dt.year].groupby("segment")["volume_hl"].sum()
+            dec_real_seg = rad[(rad["dt"].dt.year == cocor_dt.year) & (rad["dt"].dt.month == cocor_dt.month)].groupby("segment")["volume_hl"].sum()
         else:
+            cocor_dt = self.ref_date
             v_ytd = self.ventes[(self.ventes["annee"] == self.yr) & (self.ventes["date"] <= self.ref_str)]
             v_m = v_ytd[v_ytd["num_mois"] == self.mo]
             real_ytd = v_ytd.groupby("segment")["volume_hl"].sum()
             dec_real_seg = v_m.groupby("segment")["volume_hl"].sum()
 
         # Jours travaillés en Décembre (sur base 28 jours prévus par défaut)
-        trav_calc, _, _ = self.get_working_days_info()
+        m_start = cocor_dt.replace(day=1)
+        all_days_so_far = pd.date_range(m_start, cocor_dt, freq="D")
+        trav_calc = sum(1 for d in all_days_so_far if d.weekday() < 6)
         trav = min(trav_calc, total_j)
         reste_j = max(0, total_j - trav)
 
@@ -977,6 +985,7 @@ class KPIEngine:
                 "trav": trav, "total_j": total_j, "reste_j": reste_j,
                 "moy_mois": moy_mois, "cadence_req": cadence_req, "cadence_mois_req": cadence_mois_req,
                 "pace_diff": pace_diff, "atterrissage": atterrissage, "proj_fin_annee": tot_proj,
+                "cocor_ref_date": cocor_ref_str,
             },
             "df_mix": df_mix,
             "dn_energy": dn_energy,
@@ -1820,13 +1829,17 @@ def _add_dc_styled_table(slide, left, top, width, height, df_dc, font_size=7.5):
 def build_cocor(kpis, ref_date="2026-12-05", out_path=None):
     prs = new_presentation()
     cd = kpis["countdown"]
+    cocor_dt = cd.get("cocor_ref_date", ref_date)
 
-    # --- SLIDE 1 : Situation Vente (Compte à Rebours Volume — design CODIR STAR) ---
+    # --- SLIDE 1 : Couverture (Titre + Logo STAR) ---
+    add_star_cover(prs, "COCOR\nDIRECTION COMMERCIALE", f"Situation Ventes, Mix & Déconsignation — {cocor_dt}")
+
+    # --- SLIDE 2 : Situation Vente (Compte à Rebours Volume — design CODIR STAR) ---
     s1 = prs.slides.add_slide(prs.slide_layouts[6])
     add_star_header(
         s1,
         f"Situation Vente : Compte à Rebours Volume — Objectif {fmt_int(cd['obj_annuel'])} HL",
-        f"Cumul réalisé au {ref_date} | Cap Décembre : {fmt_int(cd['obj_mois'])} HL | Base {cd['total_j']} jours prévus",
+        f"Cumul réalisé au {cocor_dt} | Cap Décembre : {fmt_int(cd['obj_mois'])} HL | Base {cd['total_j']} jours prévus",
     )
     add_kpi_card(
         s1, 0.4, 1.35, 2.95, 2.35,
@@ -1933,96 +1946,6 @@ def build_cocor(kpis, ref_date="2026-12-05", out_path=None):
         font_size=8.0,
         pct_cols={4},
     )
-
-    # --- SLIDE 3 : Prévision S&OP 2026 & ROLL OFF (12 mois) ---
-    s3 = prs.slides.add_slide(prs.slide_layouts[6])
-    add_star_header(s3, "Prévision S&OP 2026 & ROLL OFF (12 mois)",
-                    f"Réalisé YTD au {ref_date} et Demand Plan glissant 2026–2027")
-    sop27 = kpis["sop_27"]
-    ytd = kpis["real_ytd"]
-    headers_s3 = ["Segment", "REALISE YTD"] + [f"M{m}" for m in range(1, 13)] + ["Total 12M"]
-    rows_s3 = []
-    for seg in SEGMENTS:
-        r_ytd = ytd.get(seg, 0)
-        vals_m = [sop27.loc[seg, m] if (seg in sop27.index and m in sop27.columns) else 0 for m in range(1, 13)]
-        rows_s3.append([seg, fmt_int(r_ytd)] + [fmt_int(v) for v in vals_m] + [fmt_int(sum(vals_m))])
-    tot_ytd = ytd.sum()
-    tot_m = [sop27[m].sum() if m in sop27.columns else 0 for m in range(1, 13)]
-    rows_s3.append(["TOTAL Demand Plan", fmt_int(tot_ytd)] + [fmt_int(v) for v in tot_m] + [fmt_int(sum(tot_m))])
-    add_styled_table(s3, 0.3, 1.2, 12.7, 3.8, headers_s3, rows_s3,
-                     col_widths=[1.35, 1.0] + [0.78] * 12 + [0.99], font_size=8.0, header_bg=STAR_RED)
-    add_kpi_card(s3, 0.35, 5.3, 4.0, 1.4, "PRÉVISION D'ATTERRISSAGE", f"{fmt_int(cd['atterrissage'])} hl", "Trajectoire annuelle")
-    add_kpi_card(s3, 4.65, 5.3, 4.0, 1.4, "PRÉVISION 6 MOIS GLISSANTS", f"{fmt_int(sum(tot_m[:6]))} hl", "S&OP M+1 à M+6")
-    add_kpi_card(s3, 8.95, 5.3, 4.0, 1.4, "PRÉVISION 12 MOIS GLISSANTS", f"{fmt_int(sum(tot_m))} hl", "S&OP M+1 à M+12")
-
-    # --- SLIDE 4 : ENERGY : Taux de pénétration (Direct & Indirect) ---
-    s4 = prs.slides.add_slide(prs.slide_layouts[6])
-    add_star_header(s4, "ENERGY : Taux de pénétration (Direct & Indirect)",
-                    "Suivi DN réelle vs Cible DN (%) par Typologie et SKU")
-    dn_en = kpis["dn_energy"]
-    en_rows = []
-    for _, r in dn_en.head(14).iterrows():
-        ecart = r["cible_dn_pct"] - r["dn_reelle_pct"]
-        en_rows.append([r["typologie_pdv"], r["marque"], r["format"], f"{r['cible_dn_pct']:.0f}%",
-                        f"{r['dn_reelle_pct']:.0f}%", f"{ecart:.0f} pts", fmt_int(r["volume_hl"]),
-                        fmt_int(r["cumul_clients_distincts"]), fmt_int(r["univers_total"])])
-    add_styled_table(s4, 0.35, 1.25, 12.6, 5.5,
-                     ["Typologie", "Produit", "Format", "Cible DN", "DN Réelle", "Écart", "Volume (HL)", "PDV Réf.", "Univers"],
-                     en_rows, col_widths=[1.4, 1.3, 1.0, 1.1, 1.2, 1.1, 1.6, 1.9, 2.0], font_size=9.0)
-
-    # --- SLIDES 5 à 10 : Évolution DN & QA/NA en Cols ---
-    dn_all = kpis["dn_all"]
-    combos = [
-        ("FOSA50C", "Epi-bar", "Evolution DN FOSA : EPI BAR"),
-        ("FOSA50C", "Epicerie", "Evolution DN FOSA : EPICERIE"),
-        ("XXL33C", "Epi-bar", "Evolution DN XXL CAN : EPI BAR"),
-        ("XXL33C", "Epicerie", "Evolution DN XXL CAN : EPICERIE"),
-        ("XXL30V", "Epi-bar", "Evolution DN XXL VC 30 : EPI BAR"),
-        ("XXL30V", "Epicerie", "Evolution DN XXL VC 30 : EPICERIE"),
-    ]
-    for idx, (sku, typo, title) in enumerate(combos, start=5):
-        sl = prs.slides.add_slide(prs.slide_layouts[6])
-        sub = dn_all[(dn_all["sku_id"] == sku) & (dn_all["typologie_pdv"] == typo)].sort_values("semaine_iso")
-        last_dn = sub["dn_reelle_pct"].iloc[-1] if len(sub) else 0
-        avg_act = (sub["nb_clients_actifs_sem"].mean() / max(sub["univers_total"].iloc[0], 1) * 100) if len(sub) else 0
-        add_star_header(sl, title, f"DN : {last_dn:.0f}% | En moyenne, {avg_act:.1f}% de l'univers est activé par semaine")
-        img1 = plot_dn_combo(sub, f"Volume (cols) & Cumul DN (%) — {typo}", f"dn_{idx}.png")
-        img2 = plot_qana_line(sub, f"QA / NA en Cols — {sku} ({typo})", f"qana_{idx}.png")
-        sl.shapes.add_picture(img1, Inches(0.35), Inches(1.45), width=Inches(6.2))
-        sl.shapes.add_picture(img2, Inches(6.75), Inches(1.45), width=Inches(6.2))
-
-    # --- SLIDE 11 : Situation Réappro ---
-    s11 = prs.slides.add_slide(prs.slide_layouts[6])
-    add_star_header(s11, "Situation Réappro", "Régularité de réachat et fréquence hebdomadaire (Distributeur STAR & GMS)")
-    last_sem = dn_all["semaine_iso"].max()
-    reap_rows = []
-    for typo in ["DS", "GMS"]:
-        sub = dn_all[(dn_all["semaine_iso"] == last_sem) & (dn_all["typologie_pdv"] == typo)]
-        for _, r in sub.iterrows():
-            reap_rows.append([typo, r["sku_id"], f"{r['dn_reelle_pct']:.0f}%",
-                              f"{r['taux_regularite_reachat_pct']:.0f}%", f"{r['freq_achat_hebdo']:.2f}",
-                              f"{r['vol_moy_commande']:.1f}", f"{r['vol_hebdo_moy_client']:.1f}"])
-    add_styled_table(s11, 0.4, 1.3, 12.5, 5.4,
-                     ["Canal", "Article", "DN Direct", "Régularité Réachat", "Fréq. Hebdo", "Vol Moy / Cmd", "Vol Hebdo / Clt"],
-                     reap_rows[:12], col_widths=[1.4, 1.8, 1.5, 2.0, 1.8, 2.0, 2.0], font_size=9.5)
-
-    # --- SLIDE 12 : Volume Vs Régularité ---
-    s12 = prs.slides.add_slide(prs.slide_layouts[6])
-    add_star_header(s12, "Volume Vs Régularité", "Comparatif hebdomadaire Distributeur STAR vs GMS (8 dernières semaines)")
-    img_vr = plot_vol_vs_regularite(dn_all)
-    s12.shapes.add_picture(img_vr, Inches(0.5), Inches(1.45), width=Inches(12.2))
-
-    # --- SLIDE 13 : Stock ENERGY ---
-    s13 = prs.slides.add_slide(prs.slide_layouts[6])
-    add_star_header(s13, "Stock ENERGY", "Suivi des agences en rupture, agences critiques et stocks usines (APY / DIE)")
-    st_en = kpis["st_en"][kpis["st_en"]["statut_agence"] != "OK"].head(12)
-    st_rows = [[r["sku_id"], r["code_agence"], r["statut_agence"], fmt_int(r["en_cours"]),
-                f"{r['couverture_jours']:.1f} j", f"{int(r['prevision_arrivee_jours'])} j",
-                fmt_int(r["stock_restant_ag"]), fmt_int(r["stock_usine_apy"]), fmt_int(r["stock_usine_die"])]
-               for _, r in st_en.iterrows()]
-    add_styled_table(s13, 0.35, 1.25, 12.6, 5.5,
-                     ["Produit", "Agence", "Statut", "En cours", "Couv (j)", "Prév. Arrivée", "Stock AG", "Stock APY", "Stock DIE"],
-                     st_rows, col_widths=[1.3, 1.5, 1.2, 1.3, 1.2, 1.4, 1.5, 1.6, 1.6], font_size=9.0)
 
     # --- SLIDES 14 à 17 : 4 dernières slides Déconsignation (Design CODIR STAR) ---
     dc_slides = kpis["dc_slides"]
@@ -3413,7 +3336,7 @@ def main():
                                    mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
                                    width="stretch")
 
-        if st.button("Générer COCOR (17 slides)", width="stretch"):
+        if st.button("Générer COCOR (7 slides)", width="stretch"):
             path = build_cocor(kpis["cocor"], ref_date=ref_str)
             with open(path, "rb") as f:
                 st.download_button("⬇️ Télécharger COCOR.pptx", f, file_name=os.path.basename(path),
