@@ -3380,38 +3380,18 @@ def main():
                                  max_value=pd.to_datetime("2026-12-31"))
         ref_str = ref_date.strftime("%Y-%m-%d")
 
-        st.divider()
-        st.subheader("Paramètres COCOR")
-        cocor_obj_ann = st.number_input("Objectif Annuel (HL)", min_value=0, step=10000, value=int(st.session_state.get("cocor_obj_ann", DEFAULT_COCOR_OBJ_ANNUEL)), key="cocor_obj_ann")
-        cocor_obj_dec = st.number_input("Objectif Commercial Déc. (HL)", min_value=0, step=5000, value=int(st.session_state.get("cocor_obj_dec", DEFAULT_COCOR_OBJ_DEC)), key="cocor_obj_dec")
-        cocor_tot_j = st.number_input("Jours travaillés Déc.", min_value=1, max_value=31, step=1, value=int(st.session_state.get("cocor_tot_j", DEFAULT_COCOR_JOURS_DEC)), key="cocor_tot_j")
-
-        with st.expander("Mix Obj. R2 26 (%)", expanded=False):
-            mix_inputs = {}
-            for seg in SEGMENTS:
-                if seg == "7-VIN":
-                    mix_inputs[seg] = 0.0
-                    st.caption("7-VIN : ARRÊTÉ (0.00%)")
-                else:
-                    mix_inputs[seg] = st.number_input(
-                        f"{seg} (%)",
-                        min_value=0.0,
-                        max_value=100.0,
-                        step=0.01,
-                        value=float(st.session_state.get(f"mix_{seg}", DEFAULT_MIX_OBJ_R2[seg])),
-                        key=f"mix_{seg}",
-                    )
-
-        with st.expander("Dates Déconsignation (3 situations)", expanded=False):
-            dc_d1 = st.date_input("Situation 1", value=pd.to_datetime("2026-11-24"), key="dc_d1").strftime("%Y-%m-%d")
-            dc_d2 = st.date_input("Situation 2", value=pd.to_datetime("2026-11-30"), key="dc_d2").strftime("%Y-%m-%d")
-            dc_d3 = st.date_input("Situation 3", value=pd.to_datetime("2026-12-09"), key="dc_d3").strftime("%Y-%m-%d")
-
+        # Lecture des paramètres COCOR depuis session_state (édités dans l'onglet COCOR)
+        cocor_obj_ann = float(st.session_state.get("cocor_obj_ann", DEFAULT_COCOR_OBJ_ANNUEL))
+        cocor_obj_dec = float(st.session_state.get("cocor_obj_dec", DEFAULT_COCOR_OBJ_DEC))
+        cocor_tot_j = int(st.session_state.get("cocor_tot_j", DEFAULT_COCOR_JOURS_DEC))
+        dc_d1 = pd.to_datetime(st.session_state.get("dc_d1", "2026-11-24")).strftime("%Y-%m-%d")
+        dc_d2 = pd.to_datetime(st.session_state.get("dc_d2", "2026-11-30")).strftime("%Y-%m-%d")
+        dc_d3 = pd.to_datetime(st.session_state.get("dc_d3", "2026-12-09")).strftime("%Y-%m-%d")
         cocor_key = (
-            float(cocor_obj_ann),
-            float(cocor_obj_dec),
-            int(cocor_tot_j),
-            tuple((s, float(mix_inputs[s])) for s in SEGMENTS),
+            cocor_obj_ann,
+            cocor_obj_dec,
+            cocor_tot_j,
+            tuple((s, 0.0 if s == "7-VIN" else float(st.session_state.get(f"mix_{s}", DEFAULT_MIX_OBJ_R2[s]))) for s in SEGMENTS),
             (dc_d1, dc_d2, dc_d3),
         )
 
@@ -3515,13 +3495,43 @@ def main():
     # ONGLET 2 : COCOR
     # =========================================================================
     with tab_cocor:
-        with st.expander("📥 Importer Données COCOR", expanded=False):
-            _render_tab_data_uploader(
-                "cocor",
-                "Données COCOR (Export Power BI ou Excel/CSV)",
-                "Accepte l'export Power BI brut (onglet Export) ou les tables : fact_ventes_journalieres, fact_objectifs_sop, fact_deconsignation, fact_stocks_ruptures, fact_dn_penetration.",
-            )
-            st.caption("ℹ️ Aucune image requise pour le COCOR : tous les graphiques sont générés automatiquement.")
+        c_up_co, c_par_co = st.columns([1, 1.35])
+        with c_up_co:
+            with st.expander("📥 Importer Données COCOR (Volume & Déconsignation)", expanded=False):
+                _render_tab_data_uploader(
+                    "cocor",
+                    "Fichiers Réal à date (Volume) & data decons (Déconsignation)",
+                    "Uploadez directement vos exports Power BI bruts : Réal à date.xlsx (volumes) et data decons.xlsx (déconsignation), ou les tables Excel/CSV.",
+                )
+                st.caption("ℹ️ Uploadez ici : Réal à date.xlsx (volumes) et data decons.xlsx (déconsignation).")
+        with c_par_co:
+            with st.expander("⚙️ Paramètres COCOR (Objectifs, Mix R2 & Dates Déconsignation)", expanded=False):
+                p1, p2, p3 = st.columns(3)
+                p1.number_input("Objectif Annuel (HL)", min_value=0, step=10000, value=int(st.session_state.get("cocor_obj_ann", DEFAULT_COCOR_OBJ_ANNUEL)), key="cocor_obj_ann")
+                p2.number_input("Objectif Comm. Déc. (HL)", min_value=0, step=5000, value=int(st.session_state.get("cocor_obj_dec", DEFAULT_COCOR_OBJ_DEC)), key="cocor_obj_dec")
+                p3.number_input("Jours travaillés Déc.", min_value=1, max_value=31, step=1, value=int(st.session_state.get("cocor_tot_j", DEFAULT_COCOR_JOURS_DEC)), key="cocor_tot_j")
+
+                st.markdown("**Mix Obj. R2 26 (%)**")
+                m_cols = st.columns(6)
+                for m_i, seg in enumerate(SEGMENTS):
+                    with m_cols[m_i]:
+                        if seg == "7-VIN":
+                            st.caption("7-VIN — ARRÊTÉ (0%)")
+                        else:
+                            st.number_input(
+                                seg,
+                                min_value=0.0,
+                                max_value=100.0,
+                                step=0.01,
+                                value=float(st.session_state.get(f"mix_{seg}", DEFAULT_MIX_OBJ_R2[seg])),
+                                key=f"mix_{seg}",
+                            )
+
+                st.markdown("**Dates Déconsignation (3 situations)**")
+                d_cols = st.columns(3)
+                d_cols[0].date_input("Situation 1", value=pd.to_datetime("2026-11-24"), key="dc_d1")
+                d_cols[1].date_input("Situation 2", value=pd.to_datetime("2026-11-30"), key="dc_d2")
+                d_cols[2].date_input("Situation 3", value=pd.to_datetime("2026-12-09"), key="dc_d3")
 
         cd = kpis["cocor"]["countdown"]
         k1, k2, k3, k4 = st.columns(4)
