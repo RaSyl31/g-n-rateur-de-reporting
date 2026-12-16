@@ -2383,7 +2383,7 @@ def ensure_data():
 def load_all_kpis(ref_date_str, cocor_key=None):
     cocor_params = None
     if cocor_key is not None:
-        obj_ann, obj_dec, tot_j, mix_items, dc_dates = cocor_key
+        obj_ann, obj_dec, tot_j, mix_items, dc_dates = cocor_key[:5]
         cocor_params = {
             "obj_annuel": obj_ann,
             "obj_dec": obj_dec,
