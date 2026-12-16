@@ -3529,18 +3529,6 @@ def main():
             tx, ec, _ = dc_sl["global"][per_k]
             col_w.metric(f"Global {per_lbl} ({dc_d3})", f"{tx:.1f}%", f"{ec:+,} btls".replace(",", " "))
 
-        st.subheader("Évolution DN & QA/NA en Cols")
-        dn_all = kpis["cocor"]["dn_all"]
-        c_sku, c_typo = st.columns(2)
-        sel_sku = c_sku.selectbox("SKU", sorted(dn_all["sku_id"].unique()))
-        sel_typo = c_typo.selectbox("Typologie PDV", sorted(dn_all["typologie_pdv"].unique()))
-        dn_bytes, qana_bytes = load_cached_dn_charts(ref_str, sel_sku, sel_typo)
-        g1, g2 = st.columns(2)
-        g1.image(dn_bytes, width="stretch")
-        g2.image(qana_bytes, width="stretch")
-
-        st.subheader("Stock Energy Critique / Rupture")
-        st.dataframe(kpis["cocor"]["st_en"][kpis["cocor"]["st_en"]["statut_agence"] != "OK"], width="stretch")
 
     # =========================================================================
     # ONGLET 3 : REPORTING MENSUEL
