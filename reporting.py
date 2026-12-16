@@ -2716,10 +2716,11 @@ def apply_star_emerald_theme():
                 color: #051F20 !important;
                 font-weight: 700 !important;
             }
-            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] small,
-            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] span,
-            [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] div {
-                color: #000000 !important;
+            [data-testid="stFileUploaderDropzone"] small,
+            [data-testid="stFileUploaderDropzone"] span,
+            [data-testid="stFileUploaderDropzone"] div,
+            [data-testid="stFileUploaderDropzone"] button {
+                color: #051F20 !important;
             }
 
             button[kind="primary"],
@@ -2852,62 +2853,63 @@ def render_star_hero(ref_str):
     )
 
 
+def _render_tab_data_uploader(key_prefix: str, label: str, help_text: str):
+    up_files = st.file_uploader(
+        label,
+        type=["xlsx", "xls", "csv"],
+        accept_multiple_files=True,
+        help=help_text,
+        key=f"up_data_{key_prefix}",
+    )
+    c_imp, c_tpl = st.columns(2)
+    with c_imp:
+        if st.button("📥 Importer les données", type="primary", width="stretch", key=f"btn_imp_{key_prefix}"):
+            if not up_files:
+                st.warning("Sélectionnez d'abord un fichier Excel ou CSV.")
+            else:
+                with st.spinner("Mise à jour du Data Warehouse DCM..."):
+                    upd = ingest_uploaded_files(up_files)
+                    st.cache_data.clear()
+                if upd:
+                    st.success("Tables mises à jour : " + ", ".join(upd))
+                    st.rerun()
+                else:
+                    st.warning("Aucun onglet/fichier reconnu. Vérifiez le modèle Excel ou le format Power BI.")
+    with c_tpl:
+        st.download_button(
+            "📄 Modèle Excel (.xlsx)",
+            data=build_excel_template_bytes(),
+            file_name="Modele_Donnees_STAR_DCM.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            width="stretch",
+            key=f"btn_tpl_{key_prefix}",
+        )
+
+
+def _render_media_uploaders(slots):
+    for slot_k, slot_lbl, multi in slots:
+        imgs = st.file_uploader(
+            slot_lbl,
+            type=["png", "jpg", "jpeg", "webp"],
+            accept_multiple_files=multi,
+            key=f"up_{slot_k}",
+        )
+        if imgs:
+            save_uploaded_media(slot_k, imgs if isinstance(imgs, list) else [imgs])
+            st.caption(f"✓ {slot_lbl} chargé")
+
+
 def main():
     apply_star_emerald_theme()
     ensure_data()
 
-    # --- SIDEBAR ---
+    # --- SIDEBAR (Pilotage & Export PPTX) ---
     with st.sidebar:
         st.title("Pilotage DCM")
         ref_date = st.date_input("Date de référence", value=pd.to_datetime("2026-12-05"),
                                  min_value=pd.to_datetime("2024-01-01"),
                                  max_value=pd.to_datetime("2026-12-31"))
         ref_str = ref_date.strftime("%Y-%m-%d")
-
-        st.divider()
-        st.subheader("📂 1. Données Excel / CSV")
-        up_files = st.file_uploader(
-            "Classeur multi-onglets ou fichiers individuels",
-            type=["xlsx", "xls", "csv"],
-            accept_multiple_files=True,
-        )
-        if up_files and st.button("📥 Importer les données", type="primary", width="stretch"):
-            with st.spinner("Mise à jour du Data Warehouse DCM..."):
-                upd = ingest_uploaded_files(up_files)
-                st.cache_data.clear()
-            if upd:
-                st.success("Tables mises à jour : " + ", ".join(upd))
-            else:
-                st.warning("Aucun onglet/fichier reconnu. Téléchargez le modèle ci-dessous.")
-
-        st.download_button(
-            "📄 Télécharger Modèle Excel (.xlsx)",
-            data=build_excel_template_bytes(),
-            file_name="Modele_Donnees_STAR_DCM.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            width="stretch",
-        )
-
-        with st.expander("🖼️ 2. Visuels & Photos (optionnel)"):
-            for slot_k, slot_lbl, multi in [
-                ("tf_thb", "CODIR S4 — Visuel TF THB", False),
-                ("tf_woco", "CODIR S4 — Visuel TF WOCO/Booster", False),
-                ("tf_beaufort", "CODIR S4 — Visuel TF Beaufort", False),
-                ("events", "CODIR S5 — Photos Événements (max 4)", True),
-                ("anim_photos", "Mensuel S14 — Photos Animations (max 2)", True),
-                ("peintures_photos", "Mensuel S15 — Photos Peintures (max 2)", True),
-                ("raf_photos", "Mensuel S16 — Photos Parc Froid RAF (max 2)", True),
-            ]:
-                imgs = st.file_uploader(slot_lbl, type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=multi, key=f"up_{slot_k}")
-                if imgs:
-                    save_uploaded_media(slot_k, imgs if isinstance(imgs, list) else [imgs])
-                    st.caption(f"✓ {slot_lbl} chargé")
-
-        st.divider()
-        if st.button("🔄 Régénérer les données synthétiques", width="stretch"):
-            generate_all()
-            st.cache_data.clear()
-            st.success("Base de données régénérée !")
 
         st.divider()
         st.subheader("Export PowerPoint (.pptx)")
@@ -2934,6 +2936,13 @@ def main():
                                    mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
                                    width="stretch")
 
+        st.divider()
+        if st.button("🔄 Régénérer les données synthétiques", width="stretch"):
+            generate_all()
+            st.cache_data.clear()
+            st.success("Base de données régénérée !")
+            st.rerun()
+
     # --- EN-TÊTE ---
     render_star_hero(ref_str)
     dash_charts = load_cached_dashboard_charts(ref_str)
@@ -2949,6 +2958,22 @@ def main():
     # ONGLET 1 : CODIR HEBDO
     # =========================================================================
     with tab_codir:
+        with st.expander("📥 Importer Données & Visuels CODIR", expanded=False):
+            up_c1, up_c2 = st.columns([1.2, 1])
+            with up_c1:
+                _render_tab_data_uploader(
+                    "codir",
+                    "Données CODIR (Export Power BI ou Excel/CSV)",
+                    "Accepte l'export Power BI brut (onglet Export) ou les tables : fact_ventes_journalieres, fact_objectifs_sop, fact_stocks_ruptures, fact_deconsignation, fact_credit_clients.",
+                )
+            with up_c2:
+                _render_media_uploaders([
+                    ("tf_thb", "Slide 4 — Visuel TF THB", False),
+                    ("tf_woco", "Slide 4 — Visuel TF WOCO / Booster", False),
+                    ("tf_beaufort", "Slide 4 — Visuel TF Beaufort", False),
+                    ("events", "Slide 5 — Photos Événements (max 4)", True),
+                ])
+
         h = kpis["codir"]["header"]
         c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("Réalisé Mois", f"{h['real_total']:,.0f} hl".replace(",", " "), f"{h['trav']}/{h['total_j']} j")
@@ -2986,6 +3011,14 @@ def main():
     # ONGLET 2 : COCOR
     # =========================================================================
     with tab_cocor:
+        with st.expander("📥 Importer Données COCOR", expanded=False):
+            _render_tab_data_uploader(
+                "cocor",
+                "Données COCOR (Export Power BI ou Excel/CSV)",
+                "Accepte l'export Power BI brut (onglet Export) ou les tables : fact_ventes_journalieres, fact_objectifs_sop, fact_deconsignation, fact_stocks_ruptures, fact_dn_penetration.",
+            )
+            st.caption("ℹ️ Aucune image requise pour le COCOR : tous les graphiques sont générés automatiquement.")
+
         cd = kpis["cocor"]["countdown"]
         k1, k2, k3, k4 = st.columns(4)
         k1.metric("Compte à Rebours", f"{cd['reste_j']} j restants", f"{cd['trav']}/{cd['total_j']} j travaillés")
@@ -3014,6 +3047,21 @@ def main():
     # ONGLET 3 : REPORTING MENSUEL
     # =========================================================================
     with tab_mensuel:
+        with st.expander("📥 Importer Données & Photos Reporting Mensuel", expanded=False):
+            up_m1, up_m2 = st.columns([1.2, 1])
+            with up_m1:
+                _render_tab_data_uploader(
+                    "mensuel",
+                    "Données Mensuel (Excel/CSV ou Export Power BI)",
+                    "Tables spécifiques Mensuel : fact_historique_mensuel, fact_activites_eleader, fact_activites_animations, fact_activites_peintures, fact_activites_parc_froid (et ventes/objectifs/stocks/D/C).",
+                )
+            with up_m2:
+                _render_media_uploaders([
+                    ("anim_photos", "Slide 14 — Photos Animations (max 2)", True),
+                    ("peintures_photos", "Slide 15 — Photos Peintures (max 2)", True),
+                    ("raf_photos", "Slide 16 — Photos Parc Froid RAF (max 2)", True),
+                ])
+
         m = kpis["mensuel"]
         st.subheader("Historique Long Terme (1993–2026)")
         st.image(dash_charts["st_hist"], width="stretch")
@@ -3043,6 +3091,13 @@ def main():
     # ONGLET 4 : EXPLORATEUR DATA WAREHOUSE
     # =========================================================================
     with tab_data:
+        with st.expander("📥 Import Global Multi-Onglets & Modèle Excel", expanded=False):
+            _render_tab_data_uploader(
+                "global",
+                "Classeur multi-onglets complet ou fichiers individuels",
+                "Permet d'importer en une fois les 16 tables du Data Warehouse ou un export Power BI.",
+            )
+
         st.subheader("Tables du Data Warehouse (`data/*.csv`)")
         csv_files = sorted([f for f in os.listdir(DATA_DIR) if f.endswith(".csv")])
         sel_tbl = st.selectbox("Choisir une table", csv_files)
@@ -3051,7 +3106,5 @@ def main():
         st.dataframe(df_tbl.head(200), width="stretch")
         st.download_button(f"⬇️ Télécharger {sel_tbl}", df_tbl.to_csv(index=False).encode("utf-8-sig"),
                            file_name=sel_tbl, mime="text/csv")
-
-
 if __name__ == "__main__":
     main()
