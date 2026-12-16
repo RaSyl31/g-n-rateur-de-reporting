@@ -1372,7 +1372,7 @@ def add_star_cover(prs, title, subtitle):
     logo_path = resolve_star_logo()
     if logo_path and os.path.exists(logo_path):
         slide.shapes.add_picture(logo_path, Inches(0.85), Inches(2.1), width=Inches(4.8))
-    tb_sl = slide.shapes.add_textbox(Inches(0.85), Inches(4.2), Inches(5.0), Inches(0.9))
+    tb_sl = slide.shapes.add_textbox(Inches(0.85), Inches(5.05), Inches(5.0), Inches(0.9))
     tf_sl = tb_sl.text_frame
     tf_sl.word_wrap = True
     p_sl = tf_sl.paragraphs[0]
@@ -1466,7 +1466,7 @@ def add_star_header(slide, title, subtitle=None, active_tab=None):
     blk_r.line.fill.background()
 
 
-def add_kpi_card(slide, left, top, width, height, label, value, detail="", bg_color=None, border_color=None):
+def add_kpi_card(slide, left, top, width, height, label, value, detail="", bg_color=None, border_color=None, label_size=9.5, value_size=16, detail_size=9):
     card = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(left), Inches(top), Inches(width), Inches(height))
     card.fill.solid()
     card.fill.fore_color.rgb = bg_color or LIGHT_BG
@@ -1484,14 +1484,14 @@ def add_kpi_card(slide, left, top, width, height, label, value, detail="", bg_co
     p1 = tf.paragraphs[0]
     p1.text = label
     p1.alignment = PP_ALIGN.CENTER
-    p1.font.size = Pt(9.5)
+    p1.font.size = Pt(label_size)
     p1.font.bold = True
     p1.font.color.rgb = MUTED_TEXT
 
     p2 = tf.add_paragraph()
     p2.text = value
     p2.alignment = PP_ALIGN.CENTER
-    p2.font.size = Pt(16)
+    p2.font.size = Pt(value_size)
     p2.font.bold = True
     p2.font.color.rgb = DARK_TEXT
 
@@ -1499,7 +1499,7 @@ def add_kpi_card(slide, left, top, width, height, label, value, detail="", bg_co
         p3 = tf.add_paragraph()
         p3.text = detail
         p3.alignment = PP_ALIGN.CENTER
-        p3.font.size = Pt(9)
+        p3.font.size = Pt(detail_size)
         p3.font.color.rgb = STAR_GREEN if "+" in detail else (STAR_RED if "-" in detail else MUTED_TEXT)
     return card
 
@@ -1847,6 +1847,7 @@ def build_cocor(kpis, ref_date="2026-12-05", out_path=None):
         f"{cd['reste_j']} j. à travailler",
         f"{cd['trav']} / {cd['total_j']} j travaillés en Décembre",
         border_color=STAR_BLUE,
+        label_size=11.5, value_size=24, detail_size=11,
     )
     add_kpi_card(
         s1, 3.55, 1.35, 3.05, 2.35,
@@ -1854,6 +1855,7 @@ def build_cocor(kpis, ref_date="2026-12-05", out_path=None):
         f"{fmt_int(cd['cumul_real'])} HL",
         f"Reste à faire (Annuel) : {fmt_int(cd['reste_annuel'])} HL",
         border_color=STAR_GREEN,
+        label_size=11.5, value_size=24, detail_size=11,
     )
     ecart_cad = cd.get("pace_diff", cd["moy_mois"] - cd.get("cadence_req", cd["cadence_mois_req"]))
     add_kpi_card(
@@ -1862,6 +1864,7 @@ def build_cocor(kpis, ref_date="2026-12-05", out_path=None):
         f"{fmt_int(cd.get('cadence_req', cd['cadence_mois_req']))} HL/j",
         f"Moyenne Déc. ({cd['trav']} j.) : {fmt_int(cd['moy_mois'])} HL/j ({ecart_cad:+,.0f} HL/j)".replace(",", " "),
         border_color=STAR_RED,
+        label_size=11.5, value_size=24, detail_size=11,
     )
     add_kpi_card(
         s1, 10.05, 1.35, 2.90, 2.35,
@@ -1869,6 +1872,7 @@ def build_cocor(kpis, ref_date="2026-12-05", out_path=None):
         f"{fmt_int(cd['real_mois'])} HL",
         f"Cible : {fmt_int(cd['obj_mois'])} HL | Req : {fmt_int(cd['cadence_mois_req'])} HL/j",
         border_color=STAR_BLUE,
+        label_size=11.5, value_size=24, detail_size=11,
     )
 
     add_kpi_card(
@@ -1878,6 +1882,7 @@ def build_cocor(kpis, ref_date="2026-12-05", out_path=None):
         f"Écart vs Objectif R2 ({fmt_int(cd['obj_annuel'])} HL) : {cd['atterrissage'] - cd['obj_annuel']:+,.0f} HL".replace(",", " "),
         bg_color=KPI_GREEN_SOFT if cd["atterrissage"] >= cd["obj_annuel"] else KPI_RED_SOFT,
         border_color=STAR_GREEN if cd["atterrissage"] >= cd["obj_annuel"] else STAR_RED,
+        label_size=13, value_size=28, detail_size=12.5,
     )
     add_kpi_card(
         s1, 6.80, 4.10, 6.15, 2.55,
@@ -1886,6 +1891,7 @@ def build_cocor(kpis, ref_date="2026-12-05", out_path=None):
         f"Reste Décembre : {fmt_int(cd['reste_mois'])} HL sur {cd['reste_j']} j. à travailler",
         bg_color=LIGHT_BG,
         border_color=STAR_BLUE,
+        label_size=13, value_size=28, detail_size=12.5,
     )
 
     # --- SLIDE 2 : Situation MIX / Segment (3 barres + tableau + commentaire) ---
