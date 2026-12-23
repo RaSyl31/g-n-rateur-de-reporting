@@ -755,19 +755,23 @@ class KPIEngine:
         drv_grp["vs A-2"] = (drv_grp["Extrap PDR"] - drv_grp["A-2"]) / drv_grp["A-2"].replace(0, np.nan)
         drv_grp["% BU"] = (drv_grp["Extrap PDR"] - drv_grp["BU R0"]) / drv_grp["BU R0"].replace(0, np.nan)
 
-        # Emballages D/C (priorité à fact_deconsignation_daily si uploadé, formule Power BI : décons° / cons°)
+        # Emballages D/C (priorité à fact_deconsignation_daily si uploadé, sous-totaux & filtre année Power BI : décons° / cons°)
         if hasattr(self, "decons_daily") and not self.decons_daily.empty:
             dc_df_d = self.decons_daily.copy()
             dc_df_d["dt"] = pd.to_datetime(dc_df_d["date"])
-            max_dc_dt = dc_df_d["dt"].max()
+            # Préférence aux sous-totaux globaux Power BI (agence="__TOTAL__", emballage="__TOTAL__")
+            dc_dt_tot = dc_df_d[(dc_df_d["agence"] == "__TOTAL__") & (dc_df_d["emballage"] == "__TOTAL__")]
+            dc_src = dc_dt_tot if not dc_dt_tot.empty else dc_df_d[(dc_df_d["agence"] != "__TOTAL__") & (dc_df_d["emballage"] != "__TOTAL__")]
+            max_dc_dt = dc_src["dt"].max()
             dt_end_dc = min(self.ref_date, max_dc_dt)
+            yr_start_dc = dt_end_dc.replace(month=1, day=1)
             dc_summary = {}
             for per_k, dt_start_dc in [
                 ("MOIS", dt_end_dc.replace(day=1)),
-                ("CUMUL_ANNEE", dt_end_dc.replace(month=1, day=1)),
-                ("12_MOIS_GLISSANT", dt_end_dc - pd.DateOffset(months=12) + pd.Timedelta(days=1)),
+                ("CUMUL_ANNEE", yr_start_dc),
+                ("12_MOIS_GLISSANT", max(dt_end_dc - pd.DateOffset(months=12) + pd.Timedelta(days=1), yr_start_dc)),
             ]:
-                sub_dc = dc_df_d[(dc_df_d["dt"] >= dt_start_dc) & (dc_df_d["dt"] <= dt_end_dc)]
+                sub_dc = dc_src[(dc_src["dt"] >= dt_start_dc) & (dc_src["dt"] <= dt_end_dc)]
                 tot_c = float(sub_dc["cons_btl"].sum())
                 tot_d = float(sub_dc["decons_btl"].sum())
                 dc_summary[per_k] = {
@@ -829,27 +833,42 @@ class KPIEngine:
         if has_daily:
             df = self.decons_daily.copy()
             df["dt"] = pd.to_datetime(df["date"])
+            df_leaf = df[(df["agence"] != "__TOTAL__") & (df["emballage"] != "__TOTAL__")]
+            df_ag_tot = df[(df["agence"] != "__TOTAL__") & (df["emballage"] == "__TOTAL__")]
+            df_dt_tot = df[(df["agence"] == "__TOTAL__") & (df["emballage"] == "__TOTAL__")]
 
-            def _win(df_src, dt_str, mode):
+            def _win(df_src, dt_str, mode, df_tot_override=None):
                 dt_end = pd.to_datetime(dt_str)
+                yr_start = dt_end.replace(month=1, day=1)
                 if mode == "MOIS":
                     dt_start = dt_end.replace(day=1)
                 elif mode == "CUMUL_ANNEE":
-                    dt_start = dt_end.replace(month=1, day=1)
+                    dt_start = yr_start
                 else:
-                    dt_start = dt_end - pd.DateOffset(months=12) + pd.Timedelta(days=1)
-                return _agg_period(df_src[(df_src["dt"] >= dt_start) & (df_src["dt"] <= dt_end)])
+                    # Conforme au filtre année Power BI (ex. //////////12 2026/)
+                    dt_start = max(dt_end - pd.DateOffset(months=12) + pd.Timedelta(days=1), yr_start)
+                tx, ec, g = _agg_period(df_src[(df_src["dt"] >= dt_start) & (df_src["dt"] <= dt_end)])
+                if df_tot_override is not None and not df_tot_override.empty:
+                    sub_t = df_tot_override[(df_tot_override["dt"] >= dt_start) & (df_tot_override["dt"] <= dt_end)]
+                    if not sub_t.empty:
+                        tc = float(sub_t["cons_btl"].sum())
+                        td = float(sub_t["decons_btl"].sum())
+                        tx = (td / tc * 100.0) if tc > 0 else 0.0
+                        ec = int(round(td - tc))
+                return tx, ec, g
 
-            global_ref = min(self.ref_date, df["dt"].max()).strftime("%Y-%m-%d")
+            df_global_ag = df_ag_tot if not df_ag_tot.empty else df_leaf
+            df_global_tot = df_dt_tot if not df_dt_tot.empty else None
+            global_ref = min(self.ref_date, df_global_ag["dt"].max()).strftime("%Y-%m-%d")
             global_periods = {
-                "MOIS": _win(df, global_ref, "MOIS"),
-                "CUMUL_ANNEE": _win(df, global_ref, "CUMUL_ANNEE"),
-                "12_MOIS_GLISSANT": _win(df, global_ref, "12_MOIS_GLISSANT"),
+                "MOIS": _win(df_global_ag, global_ref, "MOIS", df_tot_override=df_global_tot),
+                "CUMUL_ANNEE": _win(df_global_ag, global_ref, "CUMUL_ANNEE", df_tot_override=df_global_tot),
+                "12_MOIS_GLISSANT": _win(df_global_ag, global_ref, "12_MOIS_GLISSANT", df_tot_override=df_global_tot),
             }
             emb_defs = [
-                ("Brune 50", df[df["emballage"] == "50 CL BRUNE"]),
-                ("Verte 33", df[df["emballage"].isin(["33CL STD VERTE", "33CL BREMER VERTE"])]),
-                ("65 Verte", df[df["emballage"] == "65 VERTE"]),
+                ("Brune 50", df_leaf[df_leaf["emballage"] == "50 CL BRUNE"]),
+                ("Verte 33", df_leaf[df_leaf["emballage"].isin(["33CL STD VERTE", "33CL BREMER VERTE"])]),
+                ("65 Verte", df_leaf[df_leaf["emballage"] == "65 VERTE"]),
             ]
             emb_slides = {}
             for emb_name, df_e in emb_defs:
@@ -2534,25 +2553,55 @@ def _try_parse_decons_export(df_raw: pd.DataFrame):
     c_cons = col_lookup["cons° btl"]
     c_dec = col_lookup["décons° btl"]
 
-    mask = (
+    s_date = df[c_date].astype(str).str.strip()
+    s_emb = df[c_emb].astype(str).str.strip()
+    s_ag = df[c_ag].astype(str).str.strip()
+    valid_date = (
         df[c_date].notna()
-        & (df[c_date].astype(str).str.strip() != "Total")
-        & (~df[c_date].astype(str).str.strip().str.startswith("Filtres"))
-        & df[c_emb].notna() & (df[c_emb].astype(str).str.strip() != "Total")
-        & df[c_ag].notna() & (df[c_ag].astype(str).str.strip() != "Total")
+        & (s_date != "Total")
+        & (~s_date.str.startswith("Filtres"))
     )
-    leaf = df.loc[mask].copy()
-    if leaf.empty:
+    mask_leaf = (
+        valid_date
+        & df[c_emb].notna() & (s_emb != "Total") & (s_emb != "")
+        & df[c_ag].notna() & (s_ag != "Total") & (s_ag != "")
+    )
+    # Sous-totaux Power BI par agence (Emballage == "Total")
+    mask_ag_tot = (
+        valid_date
+        & df[c_ag].notna() & (s_ag != "Total") & (s_ag != "")
+        & (s_emb == "Total")
+    )
+    # Sous-totaux Power BI globaux par date (agence == "Total")
+    mask_dt_tot = (
+        valid_date
+        & (s_ag == "Total")
+        & (df[c_emb].isna() | (s_emb == "Total") | (s_emb == "") | (s_emb.str.lower() == "nan"))
+    )
+
+    parts = []
+    for m, emb_override, ag_override in [
+        (mask_leaf, None, None),
+        (mask_ag_tot, "__TOTAL__", None),
+        (mask_dt_tot, "__TOTAL__", "__TOTAL__"),
+    ]:
+        sub = df.loc[m].copy()
+        if sub.empty:
+            continue
+        sub["date"] = pd.to_datetime(sub[c_date], errors="coerce").dt.strftime("%Y-%m-%d")
+        sub = sub[sub["date"].notna()].copy()
+        if sub.empty:
+            continue
+        parts.append(pd.DataFrame({
+            "date": sub["date"].values,
+            "emballage": emb_override if emb_override is not None else sub[c_emb].astype(str).str.strip().values,
+            "agence": ag_override if ag_override is not None else sub[c_ag].astype(str).str.strip().values,
+            "cons_btl": pd.to_numeric(sub[c_cons], errors="coerce").fillna(0.0).values,
+            "decons_btl": pd.to_numeric(sub[c_dec], errors="coerce").fillna(0.0).values,
+        }))
+    if not parts:
         return None
-    leaf["date"] = pd.to_datetime(leaf[c_date], errors="coerce").dt.strftime("%Y-%m-%d")
-    leaf = leaf[leaf["date"].notna()].copy()
-    return pd.DataFrame({
-        "date": leaf["date"].values,
-        "emballage": leaf[c_emb].astype(str).str.strip().values,
-        "agence": leaf[c_ag].astype(str).str.strip().values,
-        "cons_btl": pd.to_numeric(leaf[c_cons], errors="coerce").fillna(0.0).values,
-        "decons_btl": pd.to_numeric(leaf[c_dec], errors="coerce").fillna(0.0).values,
-    })
+    return pd.concat(parts, ignore_index=True)
 
 
 def _try_parse_powerbi_export(df_raw: pd.DataFrame):
@@ -3342,7 +3391,7 @@ def main():
             return (os.path.getsize(fp), round(os.path.getmtime(fp), 2)) if os.path.exists(fp) else None
 
         cocor_key = (
-            "v5_global_decons_refdate",
+            "v6_pbi_exact_decons",
             cocor_obj_ann,
             cocor_obj_dec,
             cocor_tot_j,
@@ -3562,7 +3611,7 @@ def main():
         if dc_sl.get("source") == "daily":
             min_dc = dc_sl.get("min_date", "")
             max_dc = dc_sl.get("max_date", "")
-            st.caption(f"✓ Formule appliquée : `Σ décons° btl / Σ cons° btl` (identique Power BI) | Couverture fichier : **{min_dc}** → **{max_dc}**.")
+            st.caption(f"✓ Formule Power BI : `Σ décons° btl / Σ cons° btl` (sous-totaux `Total` & filtre année actif) | Couverture fichier : **{min_dc}** → **{max_dc}**.")
             earliest_win = (pd.to_datetime(dc_d1) - pd.DateOffset(months=12) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
             if min_dc and earliest_win < min_dc:
                 st.warning(f"⚠️ La fenêtre 12 mois glissants au {dc_d1} débute le **{earliest_win}**, mais le fichier commence le **{min_dc}**.")
