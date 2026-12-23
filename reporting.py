@@ -3615,10 +3615,67 @@ def main():
             earliest_win = (pd.to_datetime(dc_d1) - pd.DateOffset(months=12) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
             if min_dc and earliest_win < min_dc:
                 st.warning(f"⚠️ La fenêtre 12 mois glissants au {dc_d1} débute le **{earliest_win}**, mais le fichier commence le **{min_dc}**.")
-        dc_c1, dc_c2, dc_c3 = st.columns(3)
-        for col_w, (per_k, per_lbl) in zip([dc_c1, dc_c2, dc_c3], [("MOIS", "Mois"), ("CUMUL_ANNEE", "Cumul Année"), ("12_MOIS_GLISSANT", "12 Mois Glissants")]):
-            tx, ec, _ = dc_sl["global"][per_k]
-            col_w.metric(f"Global {per_lbl} ({dc_sl.get('global_ref_date', ref_str)})", f"{tx:.1f}%", f"{ec:+,} btls".replace(",", " "))
+        # Filtres interactifs Emballage & Agence (fidèles aux sous-totaux Power BI)
+        if dc_sl.get("source") == "daily" and os.path.exists(dc_path_csv):
+            df_dc_ui = pd.read_csv(dc_path_csv)
+            df_dc_ui["dt"] = pd.to_datetime(df_dc_ui["date"], errors="coerce")
+            df_dc_ui = df_dc_ui[df_dc_ui["dt"].notna()].copy()
+            emb_opts = ["Tous"] + sorted([
+                e for e in df_dc_ui["emballage"].dropna().astype(str).unique()
+                if e != "__TOTAL__"
+            ])
+            ag_opts = ["Toutes"] + sorted([
+                a for a in df_dc_ui["agence"].dropna().astype(str).unique()
+                if a != "__TOTAL__"
+            ])
+            f_col1, f_col2 = st.columns(2)
+            sel_emb = f_col1.selectbox("Emballage", emb_opts, index=0, key="cocor_dc_emb_filter")
+            sel_ag = f_col2.selectbox("Agence", ag_opts, index=0, key="cocor_dc_ag_filter")
+
+            if sel_emb == "Tous" and sel_ag == "Toutes":
+                # Sous-totaux globaux Power BI (__TOTAL__/__TOTAL__)
+                df_dc_f = df_dc_ui[(df_dc_ui["agence"] == "__TOTAL__") & (df_dc_ui["emballage"] == "__TOTAL__")]
+                if df_dc_f.empty:
+                    df_dc_f = df_dc_ui[(df_dc_ui["agence"] != "__TOTAL__") & (df_dc_ui["emballage"] != "__TOTAL__")]
+                scope_lbl = "Global"
+            elif sel_emb == "Tous" and sel_ag != "Toutes":
+                # Sous-totaux agence Power BI (<agence>/__TOTAL__)
+                df_dc_f = df_dc_ui[(df_dc_ui["agence"] == sel_ag) & (df_dc_ui["emballage"] == "__TOTAL__")]
+                if df_dc_f.empty:
+                    df_dc_f = df_dc_ui[(df_dc_ui["agence"] == sel_ag) & (df_dc_ui["emballage"] != "__TOTAL__")]
+                scope_lbl = sel_ag
+            elif sel_emb != "Tous" and sel_ag == "Toutes":
+                df_dc_f = df_dc_ui[(df_dc_ui["emballage"] == sel_emb) & (df_dc_ui["agence"] != "__TOTAL__")]
+                scope_lbl = sel_emb
+            else:
+                df_dc_f = df_dc_ui[(df_dc_ui["emballage"] == sel_emb) & (df_dc_ui["agence"] == sel_ag)]
+                scope_lbl = f"{sel_emb} · {sel_ag}"
+
+            max_dt_ui = df_dc_ui["dt"].max()
+            dt_end_ui = min(pd.to_datetime(ref_str) + pd.offsets.MonthEnd(0), max_dt_ui)
+            dt_end_lbl = dt_end_ui.strftime("%Y-%m-%d")
+            yr_start_ui = dt_end_ui.replace(month=1, day=1)
+
+            dc_c1, dc_c2, dc_c3 = st.columns(3)
+            for col_w, (per_lbl, dt_start_ui) in zip(
+                [dc_c1, dc_c2, dc_c3],
+                [
+                    ("Mois", dt_end_ui.replace(day=1)),
+                    ("Cumul Année", yr_start_ui),
+                    ("12 Mois Glissants", (dt_end_ui - pd.DateOffset(months=11)).replace(day=1)),
+                ],
+            ):
+                sub_ui = df_dc_f[(df_dc_f["dt"] >= dt_start_ui) & (df_dc_f["dt"] <= dt_end_ui)]
+                tc = float(sub_ui["cons_btl"].sum())
+                td = float(sub_ui["decons_btl"].sum())
+                tx = (td / tc * 100.0) if tc > 0 else 0.0
+                ec = int(round(td - tc))
+                col_w.metric(f"{scope_lbl} {per_lbl} ({dt_end_lbl})", f"{tx:.1f}%", f"{ec:+,} btls".replace(",", " "))
+        else:
+            dc_c1, dc_c2, dc_c3 = st.columns(3)
+            for col_w, (per_k, per_lbl) in zip([dc_c1, dc_c2, dc_c3], [("MOIS", "Mois"), ("CUMUL_ANNEE", "Cumul Année"), ("12_MOIS_GLISSANT", "12 Mois Glissants")]):
+                tx, ec, _ = dc_sl["global"][per_k]
+                col_w.metric(f"Global {per_lbl} ({dc_sl.get('global_ref_date', ref_str)})", f"{tx:.1f}%", f"{ec:+,} btls".replace(",", " "))
 
 
     # =========================================================================
