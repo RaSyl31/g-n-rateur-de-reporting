@@ -840,10 +840,11 @@ class KPIEngine:
                     dt_start = dt_end - pd.DateOffset(months=12) + pd.Timedelta(days=1)
                 return _agg_period(df_src[(df_src["dt"] >= dt_start) & (df_src["dt"] <= dt_end)])
 
+            global_ref = min(self.ref_date, df["dt"].max()).strftime("%Y-%m-%d")
             global_periods = {
-                "MOIS": _win(df, d3, "MOIS"),
-                "CUMUL_ANNEE": _win(df, d3, "CUMUL_ANNEE"),
-                "12_MOIS_GLISSANT": _win(df, d3, "12_MOIS_GLISSANT"),
+                "MOIS": _win(df, global_ref, "MOIS"),
+                "CUMUL_ANNEE": _win(df, global_ref, "CUMUL_ANNEE"),
+                "12_MOIS_GLISSANT": _win(df, global_ref, "12_MOIS_GLISSANT"),
             }
             emb_defs = [
                 ("Brune 50", df[df["emballage"] == "50 CL BRUNE"]),
@@ -857,7 +858,7 @@ class KPIEngine:
                     "mois_ecart": mois_ec,
                     "dates": {dt_s: _win(df_e, dt_s, "12_MOIS_GLISSANT") for dt_s in dc_dates},
                 }
-            return {"source": "daily", "min_date": df["dt"].min().strftime("%Y-%m-%d"), "max_date": df["dt"].max().strftime("%Y-%m-%d"), "dc_dates": dc_dates, "global": global_periods, "emballages": emb_slides}
+            return {"source": "daily", "global_ref_date": global_ref, "min_date": df["dt"].min().strftime("%Y-%m-%d"), "max_date": df["dt"].max().strftime("%Y-%m-%d"), "dc_dates": dc_dates, "global": global_periods, "emballages": emb_slides}
 
         # Fallback synthétique si data decons.xlsx non encore uploadé
         geo_map = self.dim_geo.set_index("code_agence")["nom_agence"].to_dict()
@@ -874,10 +875,11 @@ class KPIEngine:
             ec = int(sub["ecart_dc_btls"].sum()) if len(sub) else 0
             return tx, ec, sub[["agence", "taux_dc_pct", "ecart_dc_btls"]]
 
+        global_ref = self.ref_str
         global_periods = {
-            "MOIS": _synth_block("Global", "MOIS", d3),
-            "CUMUL_ANNEE": _synth_block("Global", "CUMUL_ANNEE", d3),
-            "12_MOIS_GLISSANT": _synth_block("Global", "12_MOIS_GLISSANT", d3),
+            "MOIS": _synth_block("Global", "MOIS", global_ref),
+            "CUMUL_ANNEE": _synth_block("Global", "CUMUL_ANNEE", global_ref),
+            "12_MOIS_GLISSANT": _synth_block("Global", "12_MOIS_GLISSANT", global_ref),
         }
         emb_slides = {}
         for emb_name in ["Brune 50", "Verte 33", "65 Verte"]:
@@ -886,7 +888,7 @@ class KPIEngine:
                 "mois_ecart": mois_ec,
                 "dates": {dt_s: _synth_block(emb_name, "12_MOIS_GLISSANT", dt_s) for dt_s in dc_dates},
             }
-        return {"source": "synth", "dc_dates": dc_dates, "global": global_periods, "emballages": emb_slides}
+        return {"source": "synth", "global_ref_date": global_ref, "dc_dates": dc_dates, "global": global_periods, "emballages": emb_slides}
 
     def get_cocor_kpis(self, cocor_params=None):
         p = cocor_params or {}
@@ -1983,7 +1985,7 @@ def build_cocor(kpis, ref_date="2026-12-05", out_path=None):
     add_star_header(
         sl14,
         f"Déconsignation 12 mois glissant : Tendance à {g_12m_tx:.0f}% sur la semaine",
-        f"Situation arrêtée au {d3} — MOIS vs CUMUL ANNÉE vs 12 MOIS GLISSANT",
+        f"Situation arrêtée au {dc_slides.get('global_ref_date', ref_date)} — MOIS vs CUMUL ANNÉE vs 12 MOIS GLISSANT",
     )
     for col_i, (per_k, per_lbl) in enumerate([("MOIS", "MOIS"), ("CUMUL_ANNEE", "CUMUL ANNÉE"), ("12_MOIS_GLISSANT", "12 MOIS GLISSANT")]):
         tx, ec, df_tbl = dc_slides["global"][per_k]
@@ -3340,7 +3342,7 @@ def main():
             return (os.path.getsize(fp), round(os.path.getmtime(fp), 2)) if os.path.exists(fp) else None
 
         cocor_key = (
-            "v4_decons_formula_fix",
+            "v5_global_decons_refdate",
             cocor_obj_ann,
             cocor_obj_dec,
             cocor_tot_j,
@@ -3567,7 +3569,7 @@ def main():
         dc_c1, dc_c2, dc_c3 = st.columns(3)
         for col_w, (per_k, per_lbl) in zip([dc_c1, dc_c2, dc_c3], [("MOIS", "Mois"), ("CUMUL_ANNEE", "Cumul Année"), ("12_MOIS_GLISSANT", "12 Mois Glissants")]):
             tx, ec, _ = dc_sl["global"][per_k]
-            col_w.metric(f"Global {per_lbl} ({dc_d3})", f"{tx:.1f}%", f"{ec:+,} btls".replace(",", " "))
+            col_w.metric(f"Global {per_lbl} ({dc_sl.get('global_ref_date', ref_str)})", f"{tx:.1f}%", f"{ec:+,} btls".replace(",", " "))
 
 
     # =========================================================================
