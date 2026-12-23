@@ -763,13 +763,13 @@ class KPIEngine:
             dc_dt_tot = dc_df_d[(dc_df_d["agence"] == "__TOTAL__") & (dc_df_d["emballage"] == "__TOTAL__")]
             dc_src = dc_dt_tot if not dc_dt_tot.empty else dc_df_d[(dc_df_d["agence"] != "__TOTAL__") & (dc_df_d["emballage"] != "__TOTAL__")]
             max_dc_dt = dc_src["dt"].max()
-            dt_end_dc = min(self.ref_date, max_dc_dt)
+            dt_end_dc = min(self.ref_date + pd.offsets.MonthEnd(0), max_dc_dt)
             yr_start_dc = dt_end_dc.replace(month=1, day=1)
             dc_summary = {}
             for per_k, dt_start_dc in [
                 ("MOIS", dt_end_dc.replace(day=1)),
                 ("CUMUL_ANNEE", yr_start_dc),
-                ("12_MOIS_GLISSANT", max(dt_end_dc - pd.DateOffset(months=12) + pd.Timedelta(days=1), yr_start_dc)),
+                ("12_MOIS_GLISSANT", (dt_end_dc - pd.DateOffset(months=11)).replace(day=1)),
             ]:
                 sub_dc = dc_src[(dc_src["dt"] >= dt_start_dc) & (dc_src["dt"] <= dt_end_dc)]
                 tot_c = float(sub_dc["cons_btl"].sum())
@@ -845,8 +845,8 @@ class KPIEngine:
                 elif mode == "CUMUL_ANNEE":
                     dt_start = yr_start
                 else:
-                    # Conforme au filtre année Power BI (ex. //////////12 2026/)
-                    dt_start = max(dt_end - pd.DateOffset(months=12) + pd.Timedelta(days=1), yr_start)
+                    # Exactement 12 mois calendaires (logique Power BI : nov. 2026 -> déc. 2025 à nov. 2026 ; déc. 2026 -> janv. à déc. 2026)
+                    dt_start = (dt_end - pd.DateOffset(months=11)).replace(day=1)
                 tx, ec, g = _agg_period(df_src[(df_src["dt"] >= dt_start) & (df_src["dt"] <= dt_end)])
                 if df_tot_override is not None and not df_tot_override.empty:
                     sub_t = df_tot_override[(df_tot_override["dt"] >= dt_start) & (df_tot_override["dt"] <= dt_end)]
@@ -859,7 +859,7 @@ class KPIEngine:
 
             df_global_ag = df_ag_tot if not df_ag_tot.empty else df_leaf
             df_global_tot = df_dt_tot if not df_dt_tot.empty else None
-            global_ref = min(self.ref_date, df_global_ag["dt"].max()).strftime("%Y-%m-%d")
+            global_ref = min(self.ref_date + pd.offsets.MonthEnd(0), df_global_ag["dt"].max()).strftime("%Y-%m-%d")
             global_periods = {
                 "MOIS": _win(df_global_ag, global_ref, "MOIS", df_tot_override=df_global_tot),
                 "CUMUL_ANNEE": _win(df_global_ag, global_ref, "CUMUL_ANNEE", df_tot_override=df_global_tot),
@@ -3391,7 +3391,7 @@ def main():
             return (os.path.getsize(fp), round(os.path.getmtime(fp), 2)) if os.path.exists(fp) else None
 
         cocor_key = (
-            "v6_pbi_exact_decons",
+            "v8_pbi_full_month",
             cocor_obj_ann,
             cocor_obj_dec,
             cocor_tot_j,
@@ -3611,7 +3611,7 @@ def main():
         if dc_sl.get("source") == "daily":
             min_dc = dc_sl.get("min_date", "")
             max_dc = dc_sl.get("max_date", "")
-            st.caption(f"✓ Formule Power BI : `Σ décons° btl / Σ cons° btl` (sous-totaux `Total` & filtre année actif) | Couverture fichier : **{min_dc}** → **{max_dc}**.")
+            st.caption(f"✓ Formule Power BI : `Σ décons° btl / Σ cons° btl` (sous-totaux `Total` & 12 mois calendaires) | Couverture fichier : **{min_dc}** → **{max_dc}**.")
             earliest_win = (pd.to_datetime(dc_d1) - pd.DateOffset(months=12) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
             if min_dc and earliest_win < min_dc:
                 st.warning(f"⚠️ La fenêtre 12 mois glissants au {dc_d1} débute le **{earliest_win}**, mais le fichier commence le **{min_dc}**.")
