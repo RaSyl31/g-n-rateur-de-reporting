@@ -755,10 +755,29 @@ class KPIEngine:
         drv_grp["vs A-2"] = (drv_grp["Extrap PDR"] - drv_grp["A-2"]) / drv_grp["A-2"].replace(0, np.nan)
         drv_grp["% BU"] = (drv_grp["Extrap PDR"] - drv_grp["BU R0"]) / drv_grp["BU R0"].replace(0, np.nan)
 
-        # Emballages D/C
-        dc_dt = self.dc[self.dc["date_situation"] <= self.ref_str]["date_situation"].max()
-        dc_sub = self.dc[(self.dc["date_situation"] == dc_dt) & (self.dc["type_emballage"] == "Global")]
-        dc_summary = dc_sub.groupby("periode_type").agg({"taux_dc_pct": "mean", "ecart_dc_btls": "sum"}).to_dict("index")
+        # Emballages D/C (priorité à fact_deconsignation_daily si uploadé, formule Power BI : décons° / cons°)
+        if hasattr(self, "decons_daily") and not self.decons_daily.empty:
+            dc_df_d = self.decons_daily.copy()
+            dc_df_d["dt"] = pd.to_datetime(dc_df_d["date"])
+            max_dc_dt = dc_df_d["dt"].max()
+            dt_end_dc = min(self.ref_date, max_dc_dt)
+            dc_summary = {}
+            for per_k, dt_start_dc in [
+                ("MOIS", dt_end_dc.replace(day=1)),
+                ("CUMUL_ANNEE", dt_end_dc.replace(month=1, day=1)),
+                ("12_MOIS_GLISSANT", dt_end_dc - pd.DateOffset(months=12) + pd.Timedelta(days=1)),
+            ]:
+                sub_dc = dc_df_d[(dc_df_d["dt"] >= dt_start_dc) & (dc_df_d["dt"] <= dt_end_dc)]
+                tot_c = float(sub_dc["cons_btl"].sum())
+                tot_d = float(sub_dc["decons_btl"].sum())
+                dc_summary[per_k] = {
+                    "taux_dc_pct": (tot_d / tot_c * 100.0) if tot_c > 0 else 0.0,
+                    "ecart_dc_btls": int(round(tot_d - tot_c)),
+                }
+        else:
+            dc_dt = self.dc[self.dc["date_situation"] <= self.ref_str]["date_situation"].max()
+            dc_sub = self.dc[(self.dc["date_situation"] == dc_dt) & (self.dc["type_emballage"] == "Global")]
+            dc_summary = dc_sub.groupby("periode_type").agg({"taux_dc_pct": "mean", "ecart_dc_btls": "sum"}).to_dict("index")
 
         # Ruptures
         st_dt = self.stocks[self.stocks["date"] <= self.ref_str]["date"].max()
@@ -799,11 +818,11 @@ class KPIEngine:
                 return 0.0, 0, pd.DataFrame(columns=["agence", "taux_dc_pct", "ecart_dc_btls"])
             g = df_sub.groupby("agence", as_index=False)[["cons_btl", "decons_btl"]].sum()
             g["ecart_dc_btls"] = (g["decons_btl"] - g["cons_btl"]).round(0).astype(int)
-            g["taux_dc_pct"] = np.where(g["cons_btl"] > 0, (g["decons_btl"] / g["cons_btl"]) * 100.0, 100.0)
+            g["taux_dc_pct"] = np.where(g["cons_btl"] > 0, (g["decons_btl"] / g["cons_btl"]) * 100.0, 0.0)
             g = g.sort_values("taux_dc_pct", ascending=True).reset_index(drop=True)
-            tot_c = df_sub["cons_btl"].sum()
-            tot_d = df_sub["decons_btl"].sum()
-            tot_tx = (tot_d / tot_c * 100.0) if tot_c > 0 else 100.0
+            tot_c = float(df_sub["cons_btl"].sum())
+            tot_d = float(df_sub["decons_btl"].sum())
+            tot_tx = (tot_d / tot_c * 100.0) if tot_c > 0 else 0.0
             tot_ec = int(round(tot_d - tot_c))
             return tot_tx, tot_ec, g[["agence", "taux_dc_pct", "ecart_dc_btls"]]
 
@@ -818,7 +837,7 @@ class KPIEngine:
                 elif mode == "CUMUL_ANNEE":
                     dt_start = dt_end.replace(month=1, day=1)
                 else:
-                    dt_start = dt_end - pd.Timedelta(days=364)
+                    dt_start = dt_end - pd.DateOffset(months=12) + pd.Timedelta(days=1)
                 return _agg_period(df_src[(df_src["dt"] >= dt_start) & (df_src["dt"] <= dt_end)])
 
             global_periods = {
@@ -838,7 +857,7 @@ class KPIEngine:
                     "mois_ecart": mois_ec,
                     "dates": {dt_s: _win(df_e, dt_s, "12_MOIS_GLISSANT") for dt_s in dc_dates},
                 }
-            return {"source": "daily", "dc_dates": dc_dates, "global": global_periods, "emballages": emb_slides}
+            return {"source": "daily", "min_date": df["dt"].min().strftime("%Y-%m-%d"), "max_date": df["dt"].max().strftime("%Y-%m-%d"), "dc_dates": dc_dates, "global": global_periods, "emballages": emb_slides}
 
         # Fallback synthétique si data decons.xlsx non encore uploadé
         geo_map = self.dim_geo.set_index("code_agence")["nom_agence"].to_dict()
@@ -3321,7 +3340,7 @@ def main():
             return (os.path.getsize(fp), round(os.path.getmtime(fp), 2)) if os.path.exists(fp) else None
 
         cocor_key = (
-            "v3_cocor_rad_max",
+            "v4_decons_formula_fix",
             cocor_obj_ann,
             cocor_obj_dec,
             cocor_tot_j,
@@ -3538,6 +3557,13 @@ def main():
 
         st.subheader(f"Déconsignation — 3 Situations ({dc_d1} · {dc_d2} · {dc_d3})")
         dc_sl = kpis["cocor"]["dc_slides"]
+        if dc_sl.get("source") == "daily":
+            min_dc = dc_sl.get("min_date", "")
+            max_dc = dc_sl.get("max_date", "")
+            st.caption(f"✓ Formule appliquée : `Σ décons° btl / Σ cons° btl` (identique Power BI) | Couverture fichier : **{min_dc}** → **{max_dc}**.")
+            earliest_win = (pd.to_datetime(dc_d1) - pd.DateOffset(months=12) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+            if min_dc and earliest_win < min_dc:
+                st.warning(f"⚠️ La fenêtre 12 mois glissants au {dc_d1} débute le **{earliest_win}**, mais le fichier commence le **{min_dc}**.")
         dc_c1, dc_c2, dc_c3 = st.columns(3)
         for col_w, (per_k, per_lbl) in zip([dc_c1, dc_c2, dc_c3], [("MOIS", "Mois"), ("CUMUL_ANNEE", "Cumul Année"), ("12_MOIS_GLISSANT", "12 Mois Glissants")]):
             tx, ec, _ = dc_sl["global"][per_k]
